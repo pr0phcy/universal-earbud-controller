@@ -1,7 +1,10 @@
 package io.github.ekansh116.uec.input
 
+import android.media.session.PlaybackState
+import android.view.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,5 +106,43 @@ class DiagnosticMediaServiceStatusTest {
         assertTrue(arbitraryAction is DiagnosticMediaService.ServiceCommand.Reject)
 
         assertFalse(DiagnosticMediaButtonReceiver.ALLOWS_UNAUTHENTICATED_FORWARDING)
+    }
+
+    @Test
+    fun `resolvePlaybackStateForMediaKey skips redundant Binder updates when already in target state`() {
+        assertNull(
+            DiagnosticMediaService.resolvePlaybackStateForMediaKey(
+                currentState = PlaybackState.STATE_PLAYING,
+                keyAction = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_MEDIA_PLAY,
+                keepPlayingPinned = true,
+            )
+        )
+        assertEquals(
+            PlaybackState.STATE_PLAYING,
+            DiagnosticMediaService.resolvePlaybackStateForMediaKey(
+                currentState = PlaybackState.STATE_PAUSED,
+                keyAction = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_MEDIA_PLAY,
+                keepPlayingPinned = false,
+            ),
+        )
+        assertNull(
+            DiagnosticMediaService.resolvePlaybackStateForMediaKey(
+                currentState = PlaybackState.STATE_PLAYING,
+                keyAction = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE,
+                keepPlayingPinned = true,
+            )
+        )
+        assertEquals(
+            PlaybackState.STATE_PAUSED,
+            DiagnosticMediaService.resolvePlaybackStateForMediaKey(
+                currentState = PlaybackState.STATE_PLAYING,
+                keyAction = KeyEvent.ACTION_UP,
+                keyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                keepPlayingPinned = false,
+            ),
+        )
     }
 }

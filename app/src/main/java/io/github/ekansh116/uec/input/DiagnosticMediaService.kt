@@ -28,8 +28,10 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import io.github.ekansh116.uec.action.AccessibilityActionExecutor
+import io.github.ekansh116.uec.diagnostics.DiagnosticExecutors
 import io.github.ekansh116.uec.diagnostics.EventLogRepository
 import io.github.ekansh116.uec.diagnostics.EventSource
+import io.github.ekansh116.uec.diagnostics.monotonicNanos
 import io.github.ekansh116.uec.mapping.GestureMappingEngine
 import io.github.ekansh116.uec.mapping.InputNormalizer
 import io.github.ekansh116.uec.mapping.MappingRepository
@@ -109,10 +111,12 @@ class DiagnosticMediaService : Service() {
                 config.audioAttributes.usage == AudioAttributes.USAGE_MEDIA
             }
             if (systemPlaybackDetected != hasMediaConfig) {
-                Log.i(TAG, "[AUDIO_PLAYBACK_CB] systemMediaPlaybackDetected=$hasMediaConfig (configs=${configs.size})")
+                systemPlaybackDetected = hasMediaConfig
+                publishStatus()
+                DiagnosticExecutors.background.invoke {
+                    Log.i(TAG, "[AUDIO_PLAYBACK_CB] systemMediaPlaybackDetected=$hasMediaConfig (configs=${configs.size})")
+                }
             }
-            systemPlaybackDetected = hasMediaConfig
-            publishStatus()
         }
     }
 
@@ -126,111 +130,124 @@ class DiagnosticMediaService : Service() {
         }
         hasAudioFocus = focusChange == AudioManager.AUDIOFOCUS_GAIN
         publishStatus()
-        Log.i(TAG, "[AUDIO_FOCUS] changed -> $label")
-        logRepository.record(
-            source = EventSource.SYSTEM_INFO,
-            summary = "AudioFocus changed: $label",
-            details = if (focusChange < 0) "Competing app requested audio focus" else "",
-        )
+        DiagnosticExecutors.background.invoke {
+            Log.i(TAG, "[AUDIO_FOCUS] changed -> $label")
+            logRepository.record(
+                source = EventSource.SYSTEM_INFO,
+                summary = "AudioFocus changed: $label",
+                details = if (focusChange < 0) "Competing app requested audio focus" else "",
+            )
+        }
     }
 
     private val sessionCallback = object : MediaSession.Callback() {
         override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+            val receivedNs = monotonicNanos()
+            val receivedUptimeMs = SystemClock.uptimeMillis()
             val keyEvent = extractKeyEvent(mediaButtonIntent)
             if (keyEvent != null) {
-                val meta = KeyEventFormatter.toMetadata(keyEvent)
-                val details = KeyEventFormatter.formatDetails(meta)
-                Log.i(TAG, "[STAGE 1: EVENT_RECEIVED] MediaSession.onMediaButtonEvent -> ${KeyEventFormatter.formatSummary(meta)} | $details")
-                logRepository.record(
-                    source = EventSource.MEDIA_SESSION_BUTTON,
-                    summary = "[STAGE 1: Received] ${KeyEventFormatter.formatSummary(meta)}",
-                    details = details,
-                    keyMetadata = meta,
+                mappingEngine.onMediaKeyEvent(
+                    event = keyEvent,
+                    eventReceivedNs = receivedNs,
+                    eventReceivedUptimeMs = receivedUptimeMs,
                 )
-                mappingEngine.onMediaKeyEvent(keyEvent)
                 syncPlaybackStateFromMediaKey(keyEvent)
+                DiagnosticExecutors.background.invoke {
+                    val meta = KeyEventFormatter.toMetadata(keyEvent)
+                    val details = KeyEventFormatter.formatDetails(meta)
+                    val summary = KeyEventFormatter.formatSummary(meta)
+                    Log.i(TAG, "[STAGE 1: EVENT_RECEIVED] MediaSession.onMediaButtonEvent -> $summary | $details")
+                    logRepository.record(
+                        source = EventSource.MEDIA_SESSION_BUTTON,
+                        summary = "[STAGE 1: Received] $summary",
+                        details = details,
+                        keyMetadata = meta,
+                    )
+                }
             } else {
-                Log.w(TAG, "[STAGE 1: EVENT_RECEIVED] MediaSession.onMediaButtonEvent without EXTRA_KEY_EVENT action=${mediaButtonIntent.action}")
-                logRepository.record(
-                    source = EventSource.MEDIA_SESSION_BUTTON,
-                    summary = "[STAGE 1: Received] MEDIA_BUTTON intent without EXTRA_KEY_EVENT",
-                    details = "action=${mediaButtonIntent.action}",
-                )
+                val action = mediaButtonIntent.action
+                DiagnosticExecutors.background.invoke {
+                    Log.w(TAG, "[STAGE 1: EVENT_RECEIVED] MediaSession.onMediaButtonEvent without EXTRA_KEY_EVENT action=$action")
+                    logRepository.record(
+                        source = EventSource.MEDIA_SESSION_BUTTON,
+                        summary = "[STAGE 1: Received] MEDIA_BUTTON intent without EXTRA_KEY_EVENT",
+                        details = "action=$action",
+                    )
+                }
             }
             return true
         }
 
         override fun onPlay() {
-            recordTransport("onPlay", PlaybackState.STATE_PLAYING)
-            mappingEngine.onTransportCommand(NormalizedTrigger.PLAY_OR_PAUSE)
+            val receivedNs = monotonicNanos()
+            mappingEngine.onTransportCommand(NormalizedTrigger.PLAY_OR_PAUSE, eventReceivedNs = receivedNs)
+            syncTransportPlaybackState(PlaybackState.STATE_PLAYING)
+            enqueueTransportLog("onPlay", PlaybackState.STATE_PLAYING)
         }
 
         override fun onPause() {
-            recordTransport("onPause", PlaybackState.STATE_PAUSED)
-            mappingEngine.onTransportCommand(NormalizedTrigger.PLAY_OR_PAUSE)
+            val receivedNs = monotonicNanos()
+            mappingEngine.onTransportCommand(NormalizedTrigger.PLAY_OR_PAUSE, eventReceivedNs = receivedNs)
+            syncTransportPlaybackState(PlaybackState.STATE_PAUSED)
+            enqueueTransportLog("onPause", PlaybackState.STATE_PAUSED)
         }
 
-        override fun onStop() = recordTransport("onStop", PlaybackState.STATE_STOPPED)
+        override fun onStop() {
+            syncTransportPlaybackState(PlaybackState.STATE_STOPPED)
+            enqueueTransportLog("onStop", PlaybackState.STATE_STOPPED)
+        }
 
         override fun onSkipToNext() {
-            recordTransport("onSkipToNext")
-            mappingEngine.onTransportCommand(NormalizedTrigger.NEXT)
+            val receivedNs = monotonicNanos()
+            mappingEngine.onTransportCommand(NormalizedTrigger.NEXT, eventReceivedNs = receivedNs)
+            enqueueTransportLog("onSkipToNext")
         }
 
         override fun onSkipToPrevious() {
-            recordTransport("onSkipToPrevious")
-            mappingEngine.onTransportCommand(NormalizedTrigger.PREVIOUS)
+            val receivedNs = monotonicNanos()
+            mappingEngine.onTransportCommand(NormalizedTrigger.PREVIOUS, eventReceivedNs = receivedNs)
+            enqueueTransportLog("onSkipToPrevious")
         }
 
-        override fun onFastForward() = recordTransport("onFastForward")
-        override fun onRewind() = recordTransport("onRewind")
-        override fun onSeekTo(pos: Long) = recordTransport("onSeekTo(pos=$pos)")
+        override fun onFastForward() = enqueueTransportLog("onFastForward")
+        override fun onRewind() = enqueueTransportLog("onRewind")
+        override fun onSeekTo(pos: Long) = enqueueTransportLog("onSeekTo(pos=$pos)")
         override fun onCustomAction(action: String, extras: Bundle?) =
-            recordTransport("onCustomAction(action=$action)")
+            enqueueTransportLog("onCustomAction(action=$action)")
         override fun onCommand(command: String, args: Bundle?, cb: ResultReceiver?) =
-            recordTransport("onCommand(command=$command)")
+            enqueueTransportLog("onCommand(command=$command)")
 
         private fun syncPlaybackStateFromMediaKey(event: KeyEvent) {
-            if (event.action != KeyEvent.ACTION_UP) return
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    currentPlaybackState = PlaybackState.STATE_PLAYING
-                    updatePlaybackState(currentPlaybackState)
-                    publishStatus()
-                }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                    // Keep PLAYING when silent track or focus mode is active so routing stays pinned.
-                    if (!compatibilityMode.usesSilentTrack && !compatibilityMode.usesAudioFocus) {
-                        currentPlaybackState = PlaybackState.STATE_PAUSED
-                        updatePlaybackState(currentPlaybackState)
-                        publishStatus()
-                    }
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (!compatibilityMode.usesSilentTrack && !compatibilityMode.usesAudioFocus) {
-                        currentPlaybackState = if (currentPlaybackState == PlaybackState.STATE_PLAYING) {
-                            PlaybackState.STATE_PAUSED
-                        } else {
-                            PlaybackState.STATE_PLAYING
-                        }
-                        updatePlaybackState(currentPlaybackState)
-                        publishStatus()
-                    }
-                }
+            val targetState = resolvePlaybackStateForMediaKey(
+                currentState = currentPlaybackState,
+                keyAction = event.action,
+                keyCode = event.keyCode,
+                keepPlayingPinned = compatibilityMode.usesSilentTrack || compatibilityMode.usesAudioFocus,
+            ) ?: return
+            transitionPlaybackStateIfChanged(targetState)
+        }
+
+        private fun syncTransportPlaybackState(newState: Int) {
+            if (!compatibilityMode.usesSilentTrack && !compatibilityMode.usesAudioFocus) {
+                transitionPlaybackStateIfChanged(newState)
             }
         }
 
-        private fun recordTransport(callbackName: String, newState: Int? = null) {
-            Log.i(TAG, "[STAGE 1: TRANSPORT_CALLBACK] $callbackName (newState=$newState)")
-            if (newState != null && !compatibilityMode.usesSilentTrack && !compatibilityMode.usesAudioFocus) {
-                currentPlaybackState = newState
-                updatePlaybackState(newState)
-                publishStatus()
+        private fun transitionPlaybackStateIfChanged(newState: Int) {
+            if (currentPlaybackState == newState) return
+            currentPlaybackState = newState
+            updatePlaybackState(newState)
+            publishStatus()
+        }
+
+        private fun enqueueTransportLog(callbackName: String, newState: Int? = null) {
+            DiagnosticExecutors.background.invoke {
+                Log.i(TAG, "[STAGE 1: TRANSPORT_CALLBACK] $callbackName (newState=$newState)")
+                logRepository.record(
+                    source = EventSource.MEDIA_SESSION_TRANSPORT,
+                    summary = "[STAGE 1: Transport] $callbackName",
+                )
             }
-            logRepository.record(
-                source = EventSource.MEDIA_SESSION_TRANSPORT,
-                summary = "[STAGE 1: Transport] $callbackName",
-            )
         }
     }
 
@@ -243,6 +260,7 @@ class DiagnosticMediaService : Service() {
             mappingRepository = MappingRepository.getInstance(this),
             actionExecutor = AccessibilityActionExecutor.shared,
             logRepository = logRepository,
+            diagnosticDispatcher = DiagnosticExecutors.background,
         )
         hfpVendorReceiver = HfpVendorEventReceiver(logRepository)
         ensureNotificationChannel()
@@ -700,6 +718,33 @@ class DiagnosticMediaService : Service() {
 
         internal fun parseCompatibilityMode(name: String?): AudioCompatibilityMode? =
             AudioCompatibilityMode.entries.firstOrNull { it.name == name }
+
+        /**
+         * Returns the new [PlaybackState] only when a transition is required on [KeyEvent.ACTION_UP];
+         * returns `null` when no change is needed, avoiding redundant Binder IPC updates.
+         */
+        internal fun resolvePlaybackStateForMediaKey(
+            currentState: Int,
+            keyAction: Int,
+            keyCode: Int,
+            keepPlayingPinned: Boolean,
+        ): Int? {
+            if (keyAction != KeyEvent.ACTION_UP) return null
+            val desired = when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY -> PlaybackState.STATE_PLAYING
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> if (keepPlayingPinned) return null else PlaybackState.STATE_PAUSED
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (keepPlayingPinned) return null
+                    if (currentState == PlaybackState.STATE_PLAYING) {
+                        PlaybackState.STATE_PAUSED
+                    } else {
+                        PlaybackState.STATE_PLAYING
+                    }
+                }
+                else -> return null
+            }
+            return desired.takeIf { it != currentState }
+        }
 
         internal fun parseServiceCommand(
             action: String?,
