@@ -42,8 +42,8 @@ class SharedPrefsMappingStorage(context: Context) : MappingStorage {
             NormalizedTrigger.entries.forEach { trigger ->
                 putString(keyForTrigger(trigger), configuration.actionFor(trigger).name)
             }
-            // Commit synchronously so disk state matches the in-memory StateFlow immediately.
-            commit()
+            // Apply asynchronously off the main thread; SharedPreferences updates in-memory cache immediately.
+            apply()
         }
     }
 
@@ -65,9 +65,8 @@ class MappingRepository(
     private val _configuration = MutableStateFlow(storage.load())
     val configuration: StateFlow<MappingConfiguration> = _configuration.asStateFlow()
 
-    fun currentSnapshot(): MappingConfiguration = synchronized(lock) {
-        _configuration.value
-    }
+    // StateFlow.value is volatile; lock-free read avoids contention on the media-button hot path.
+    fun currentSnapshot(): MappingConfiguration = _configuration.value
 
     fun setMappingEnabled(enabled: Boolean) {
         synchronized(lock) {

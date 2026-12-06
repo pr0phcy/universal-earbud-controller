@@ -32,30 +32,40 @@ enum class MappedActionType(val label: String) {
     GLOBAL_BACK("Back"),
     ;
 
-    fun toUecAction(swipeConfig: SwipeConfig = SwipeConfig()): UecAction? = when (this) {
+    private val defaultAction: UecAction? by lazy { buildUecAction(null) }
+
+    fun toUecAction(swipeConfig: SwipeConfig? = null): UecAction? =
+        if (swipeConfig == null) defaultAction else buildUecAction(swipeConfig)
+
+    private fun buildUecAction(swipeConfig: SwipeConfig?): UecAction? = when (this) {
         NONE -> null
         SCROLL_DOWN -> UecAction.Scroll(
             direction = Direction.DOWN,
-            strategy = ScrollExecutionStrategy.SEMANTIC_THEN_GESTURE,
-            swipeFallback = swipeConfig,
+            strategy = ScrollExecutionStrategy.GESTURE_ONLY,
+            swipeFallback = swipeConfig ?: DEFAULT_SCROLL_SWIPE_CONFIG,
         )
         SCROLL_UP -> UecAction.Scroll(
             direction = Direction.UP,
-            strategy = ScrollExecutionStrategy.SEMANTIC_THEN_GESTURE,
-            swipeFallback = swipeConfig,
+            strategy = ScrollExecutionStrategy.GESTURE_ONLY,
+            swipeFallback = swipeConfig ?: DEFAULT_SCROLL_SWIPE_CONFIG,
         )
         SWIPE_LEFT -> UecAction.Swipe(
             fingerDirection = Direction.LEFT,
-            config = swipeConfig,
+            config = swipeConfig ?: DEFAULT_HORIZONTAL_SWIPE_CONFIG,
         )
         SWIPE_RIGHT -> UecAction.Swipe(
             fingerDirection = Direction.RIGHT,
-            config = swipeConfig,
+            config = swipeConfig ?: DEFAULT_HORIZONTAL_SWIPE_CONFIG,
         )
         GLOBAL_BACK -> UecAction.GlobalNavigation(
             globalActionId = AccessibilityService.GLOBAL_ACTION_BACK,
             label = "Back",
         )
+    }
+
+    companion object {
+        val DEFAULT_SCROLL_SWIPE_CONFIG: SwipeConfig = SwipeConfig.forScroll()
+        val DEFAULT_HORIZONTAL_SWIPE_CONFIG: SwipeConfig = SwipeConfig.forSwipe()
     }
 }
 
