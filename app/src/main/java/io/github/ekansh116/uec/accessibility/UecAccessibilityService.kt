@@ -9,14 +9,18 @@ import io.github.ekansh116.uec.action.ActionExecutionResult
 import io.github.ekansh116.uec.action.Direction
 import io.github.ekansh116.uec.action.ExecutionMethod
 import io.github.ekansh116.uec.action.SwipeConfig
+import io.github.ekansh116.uec.diagnostics.DiagnosticExecutors
 import io.github.ekansh116.uec.diagnostics.EventLogRepository
 import io.github.ekansh116.uec.diagnostics.EventSource
+import io.github.ekansh116.uec.diagnostics.LatencyTrace
 
 /**
  * Android [AccessibilityService] backing UEC's gesture injection, semantic scrolling,
  * global navigation, and foreground-application observation.
  */
 class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost {
+
+    override val tracesGestureDirectly: Boolean = true
 
     private val actionExecutor = AccessibilityActionExecutor.shared
     private val logRepository = EventLogRepository.shared
@@ -40,18 +44,22 @@ class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost 
         } catch (_: Exception) {
             null
         }
+        val svcPackageName = packageName
         if (currentRootPkg != null) {
             actionExecutor.updateForegroundWindow(
                 packageName = currentRootPkg,
                 className = null,
-                ownPackageName = packageName,
+                ownPackageName = svcPackageName,
+                diagnosticDispatcher = DiagnosticExecutors.background,
             )
         }
 
-        logRepository.record(
-            source = EventSource.SYSTEM_INFO,
-            summary = "UecAccessibilityService connected",
-        )
+        DiagnosticExecutors.background.invoke {
+            logRepository.record(
+                source = EventSource.SYSTEM_INFO,
+                summary = "UecAccessibilityService connected",
+            )
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -63,6 +71,7 @@ class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost 
                 packageName = pkg,
                 className = cls,
                 ownPackageName = packageName,
+                diagnosticDispatcher = DiagnosticExecutors.background,
             )
         }
     }
@@ -70,10 +79,12 @@ class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost 
     override fun onInterrupt() {
         gestureExecutor?.reset()
         actionExecutor.updateGestureInFlight(false)
-        logRepository.record(
-            source = EventSource.SYSTEM_INFO,
-            summary = "UecAccessibilityService interrupted",
-        )
+        DiagnosticExecutors.background.invoke {
+            logRepository.record(
+                source = EventSource.SYSTEM_INFO,
+                summary = "UecAccessibilityService interrupted",
+            )
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -89,17 +100,19 @@ class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost 
     private fun teardown(reason: String) {
         if (tornDown) return
         tornDown = true
-        gestureExecutor?.reset()
+        gestureExecutor?.release()
         gestureExecutor = null
         semanticScrollExecutor = null
         actionExecutor.detachHost(this)
         actionExecutor.updateSettingsEnabled(
             AccessibilityServiceStatusChecker.isServiceEnabledInSettings(this)
         )
-        logRepository.record(
-            source = EventSource.SYSTEM_INFO,
-            summary = "UecAccessibilityService disconnected ($reason)",
-        )
+        DiagnosticExecutors.background.invoke {
+            logRepository.record(
+                source = EventSource.SYSTEM_INFO,
+                summary = "UecAccessibilityService disconnected ($reason)",
+            )
+        }
     }
 
     override fun performSemanticScroll(direction: Direction): ActionExecutionResult {
@@ -112,19 +125,12 @@ class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost 
         fingerDirection: Direction,
         config: SwipeConfig,
         onDone: (ActionExecutionResult) -> Unit,
-    ) {
-        val executor = gestureExecutor
-        if (executor == null) {
-            onDone(ActionExecutionResult.Unavailable("GestureExecutor not initialized"))
-            return
-        }
-        executor.dispatchSwipe(fingerDirection, config, onDone)
-    }
+    ) = dispatchSwipe(fingerDirection, config, trace = null, onDone = onDone)
 
-    override fun dispatchTap(
-        xFraction: Float,
-        yFraction: Float,
-        durationMs: Long,
+    override fun dispatchSwipe(
+        fingerDirection: Direction,
+        config: SwipeConfig,
+        trace: LatencyTrace?,
         onDone: (ActionExecutionResult) -> Unit,
     ) {
         val executor = gestureExecutor
@@ -132,7 +138,29 @@ class UecAccessibilityService : AccessibilityService(), AccessibilityActionHost 
             onDone(ActionExecutionResult.Unavailable("GestureExecutor not initialized"))
             return
         }
-        executor.dispatchTap(xFraction, yFraction, durationMs, onDone)
+        executor.dispatchSwipe(fingerDirection, config, trace, onDone)
+    }
+
+    override fun dispatchTap(
+        xFraction: Float,
+        yFraction: Float,
+        durationMs: Long,
+        onDone: (ActionExecutionResult) -> Unit,
+    ) = dispatchTap(xFraction, yFraction, durationMs, trace = null, onDone = onDone)
+
+    override fun dispatchTap(
+        xFraction: Float,
+        yFraction: Float,
+        durationMs: Long,
+        trace: LatencyTrace?,
+        onDone: (ActionExecutionResult) -> Unit,
+    ) {
+        val executor = gestureExecutor
+        if (executor == null) {
+            onDone(ActionExecutionResult.Unavailable("GestureExecutor not initialized"))
+            return
+        }
+        executor.dispatchTap(xFraction, yFraction, durationMs, trace, onDone)
     }
 
     override fun performGlobalNavigation(globalActionId: Int, label: String): ActionExecutionResult {
