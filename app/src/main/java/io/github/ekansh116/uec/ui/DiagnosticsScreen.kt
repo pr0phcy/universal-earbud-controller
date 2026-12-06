@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -38,10 +39,13 @@ import io.github.ekansh116.uec.action.ScrollExecutionStrategy
 import io.github.ekansh116.uec.action.SwipeConfig
 import io.github.ekansh116.uec.diagnostics.DiagnosticEvent
 import io.github.ekansh116.uec.diagnostics.EventSource
+import io.github.ekansh116.uec.diagnostics.LatencyMetricStats
+import io.github.ekansh116.uec.diagnostics.LatencyMetricsRepository
 import io.github.ekansh116.uec.mapping.InputNormalizer
 import io.github.ekansh116.uec.mapping.NormalizedTrigger
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -76,8 +80,14 @@ fun DiagnosticsScreen(
     val a11y = state.accessibility
     val stats = state.captureStats
     val params = state.actionTest
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
-    val lastEventTime = stats.lastReceivedEventTimeMs?.let { timeFormatter.format(Date(it)) } ?: "—"
+    val latency = state.latency
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US) }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val lastEventTime = remember(stats.lastReceivedEventTimeMs) {
+        stats.lastReceivedEventTimeMs?.let {
+            timeFormatter.format(Instant.ofEpochMilli(it).atZone(zoneId))
+        } ?: "—"
+    }
 
     var selectedFilter by rememberSaveable { mutableStateOf(DiagnosticLogFilter.ALL) }
     val filteredEvents = remember(state.events, selectedFilter) {
@@ -426,6 +436,118 @@ fun DiagnosticsScreen(
             }
         }
 
+        // 6b. End-to-End Latency Telemetry
+        item {
+            val dispatchSummary = if (latency.windowSize > 0) {
+                "dispatch ${LatencyMetricsRepository.formatMsValue(latency.eventToDispatch.p50Ms)} p50"
+            } else {
+                "no traces"
+            }
+            CollapsibleDiagnosticSection(
+                title = "Latency Telemetry",
+                summaryValue = dispatchSummary,
+                tone = if (latency.windowSize > 0) UecStatusTone.OPERATIONAL else UecStatusTone.NEUTRAL,
+                initiallyExpanded = true,
+            ) {
+                if (latency.windowSize == 0) {
+                    SpecKeyValueRow(
+                        label = "Status",
+                        value = "Press an earbud button or run a test action to record monotonic timings",
+                    )
+                } else {
+                    SpecKeyValueRow(
+                        label = "Samples (window / total)",
+                        value = "${latency.windowSize} / ${latency.totalCompletedTraces}",
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Event -> Executor",
+                        value = formatMetricStats(latency.eventToExecutor),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Executor Sched",
+                        value = formatMetricStats(latency.executorScheduling),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Active Evt -> Dispatch",
+                        value = formatMetricStats(latency.activeEventToDispatch),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Total Evt -> Dispatch",
+                        value = formatMetricStats(latency.eventToDispatch),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Active App Overhead",
+                        value = formatMetricStats(latency.appDispatchOverhead),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Gesture Queue Wait",
+                        value = formatMetricStats(latency.gestureQueueWait),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "dispatchGesture() IPC",
+                        value = formatMetricStats(latency.dispatchIpc),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Gesture Execution (OS)",
+                        value = formatMetricStats(latency.gestureExecution),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "OS Startup / CB Ovhd",
+                        value = formatMetricStats(latency.osSchedulingOverhead),
+                        isMonospace = true,
+                    )
+                    HairlineDivider()
+                    SpecKeyValueRow(
+                        label = "Evt -> Completion (UEC)",
+                        value = formatMetricStats(latency.eventToCompletion),
+                        isMonospace = true,
+                    )
+                    latency.latestSample?.let { latest ->
+                        HairlineDivider()
+                        SpecKeyValueRow(
+                            label = "Latest [id=${latest.traceId}]",
+                            value = "${latest.actionLabel} (${latest.outcomeLabel}) • " +
+                                "dispatch=${LatencyMetricsRepository.formatMs(latest.eventToDispatchNs)}, " +
+                                "qWait=${LatencyMetricsRepository.formatMs(latest.gestureQueueWaitNs)}, " +
+                                "exec=${LatencyMetricsRepository.formatMs(latest.gestureExecutionNs)}, " +
+                                "comp=${LatencyMetricsRepository.formatMs(latest.eventToCompletionNs)}",
+                            isMonospace = true,
+                        )
+                        HairlineDivider()
+                        SpecKeyValueRow(
+                            label = "Stage Breakdown",
+                            value = "norm=${LatencyMetricsRepository.formatMs(latest.receiveToNormalizeNs)}, " +
+                                "resolve=${LatencyMetricsRepository.formatMs(latest.normalizeToResolveNs)}, " +
+                                "sched=${LatencyMetricsRepository.formatMs(latest.executorSchedulingNs)}, " +
+                                "qWait=${LatencyMetricsRepository.formatMs(latest.gestureQueueWaitNs)}, " +
+                                "build=${LatencyMetricsRepository.formatMs(latest.strokeBuildNs)}, " +
+                                "ipc=${LatencyMetricsRepository.formatMs(latest.dispatchIpcNs)}, " +
+                                "cb=${LatencyMetricsRepository.formatMs(latest.callbackCompletionNs)}",
+                            isMonospace = true,
+                        )
+                    }
+                }
+            }
+        }
+
         // 7. Gesture Execution (Test Bench + Local Scroll Target)
         item {
             CollapsibleDiagnosticSection(
@@ -633,14 +755,12 @@ fun DiagnosticsScreen(
                 )
             }
         } else {
-            item {
+            items(
+                items = filteredEvents,
+                key = { event -> event.id },
+            ) { event ->
                 EditorialContainer {
-                    filteredEvents.forEachIndexed { index, event ->
-                        DiagnosticEventRow(event = event, formatter = timeFormatter)
-                        if (index < filteredEvents.lastIndex) {
-                            HairlineDivider()
-                        }
-                    }
+                    DiagnosticEventRow(event = event, formatter = timeFormatter, zoneId = zoneId)
                 }
             }
         }
@@ -650,6 +770,14 @@ fun DiagnosticsScreen(
         }
     }
 }
+
+private fun formatMetricStats(stats: LatencyMetricStats): String =
+    "avg ${LatencyMetricsRepository.formatMsValue(stats.avgMs)} • " +
+        "p50 ${LatencyMetricsRepository.formatMsValue(stats.p50Ms)} • " +
+        "p90 ${LatencyMetricsRepository.formatMsValue(stats.p90Ms)} • " +
+        "p95 ${LatencyMetricsRepository.formatMsValue(stats.p95Ms)} • " +
+        "p99 ${LatencyMetricsRepository.formatMsValue(stats.p99Ms)} • " +
+        "max ${LatencyMetricsRepository.formatMsValue(stats.maxMs)}"
 
 @Composable
 private fun DiagnosticChip(
@@ -684,10 +812,13 @@ private fun DiagnosticChip(
 @Composable
 private fun DiagnosticEventRow(
     event: DiagnosticEvent,
-    formatter: SimpleDateFormat,
+    formatter: DateTimeFormatter,
+    zoneId: ZoneId,
 ) {
     val palette = UecPalette.current
-    val timeLabel = formatter.format(Date(event.wallTimeMs))
+    val timeLabel = remember(event.id, event.wallTimeMs) {
+        formatter.format(Instant.ofEpochMilli(event.wallTimeMs).atZone(zoneId))
+    }
     val deltaLabel = event.deltaFromPreviousMs?.let { "+${it}ms" } ?: "+0ms"
     val sourceColor = when {
         event.isSynthetic -> palette.statusWarn
