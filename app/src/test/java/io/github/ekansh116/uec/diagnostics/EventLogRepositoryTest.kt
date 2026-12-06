@@ -98,12 +98,14 @@ class EventLogRepositoryTest {
             connectedAudioSummary = "TestBuds (A2DP)",
             sessionStatusSummary = "captureRunning=true",
             foregroundCaptureSummary = "Enabled",
+            latencySummaryText = "=== End-to-End Latency Telemetry ===\n  Event-to-Dispatch: avg=0.50 ms",
         )
 
         assertTrue(report.contains("Device: Google Pixel 8"))
         assertTrue(report.contains("Android: 15 (API 35)"))
         assertTrue(report.contains("Bluetooth Audio: TestBuds (A2DP)"))
         assertTrue(report.contains("Hardware/Input Events Received: 1"))
+        assertTrue(report.contains("=== End-to-End Latency Telemetry ==="))
         assertTrue(report.contains("[SYNTHETIC - NOT HARDWARE]"))
         val idxFirst = report.indexOf("First event")
         val idxSecond = report.indexOf("[SYNTHETIC] Fake tap")

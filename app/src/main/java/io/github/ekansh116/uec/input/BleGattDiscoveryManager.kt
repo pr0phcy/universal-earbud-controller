@@ -14,6 +14,7 @@ import io.github.ekansh116.uec.diagnostics.EventSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 data class GattCharacteristicInfo(
@@ -332,16 +333,18 @@ class BleGattDiscoveryManager(
         characteristicUuid: String,
         transform: (GattCharacteristicInfo) -> GattCharacteristicInfo,
     ) {
-        _state.value = _state.value.copy(
-            services = _state.value.services.map { svc ->
-                if (svc.uuid != serviceUuid) svc
-                else svc.copy(
-                    characteristics = svc.characteristics.map { ch ->
-                        if (ch.characteristicUuid == characteristicUuid) transform(ch) else ch
-                    }
-                )
-            }
-        )
+        _state.update { prev ->
+            prev.copy(
+                services = prev.services.map { svc ->
+                    if (svc.uuid != serviceUuid) svc
+                    else svc.copy(
+                        characteristics = svc.characteristics.map { ch ->
+                            if (ch.characteristicUuid == characteristicUuid) transform(ch) else ch
+                        }
+                    )
+                }
+            )
+        }
     }
 
     private fun handleSecurityException(operation: String, se: SecurityException) {

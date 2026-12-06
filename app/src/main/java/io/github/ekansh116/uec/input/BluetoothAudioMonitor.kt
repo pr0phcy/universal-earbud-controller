@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import io.github.ekansh116.uec.diagnostics.DiagnosticExecutors
 import io.github.ekansh116.uec.diagnostics.EventLogRepository
 import io.github.ekansh116.uec.diagnostics.EventSource
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,10 +50,12 @@ data class BluetoothEnvironmentSnapshot(
 class BluetoothAudioMonitor(
     private val context: Context,
     private val logRepository: EventLogRepository = EventLogRepository.shared,
+    private val backgroundRunner: (() -> Unit) -> Unit = DiagnosticExecutors::runBackground,
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
     private var started = false
 
     private val _snapshot = MutableStateFlow(BluetoothEnvironmentSnapshot())
@@ -62,12 +65,18 @@ class BluetoothAudioMonitor(
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
             val btAdded = addedDevices.filter(::isBluetoothAudioDevice)
             if (btAdded.isNotEmpty()) {
-                btAdded.forEach { dev ->
-                    logRepository.record(
-                        source = EventSource.BT_AUDIO_DEVICE,
-                        summary = "Connected: ${dev.productName} (${deviceTypeLabel(dev.type)})",
-                        details = "id=${dev.id}, sink=${dev.isSink}, source=${dev.isSource}",
-                    )
+                val entries = btAdded.map { dev ->
+                    "Connected: ${dev.productName} (${deviceTypeLabel(dev.type)})" to
+                        "id=${dev.id}, sink=${dev.isSink}, source=${dev.isSource}"
+                }
+                DiagnosticExecutors.background.invoke {
+                    entries.forEach { (summary, details) ->
+                        logRepository.record(
+                            source = EventSource.BT_AUDIO_DEVICE,
+                            summary = summary,
+                            details = details,
+                        )
+                    }
                 }
             }
             refresh()
@@ -76,12 +85,17 @@ class BluetoothAudioMonitor(
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
             val btRemoved = removedDevices.filter(::isBluetoothAudioDevice)
             if (btRemoved.isNotEmpty()) {
-                btRemoved.forEach { dev ->
-                    logRepository.record(
-                        source = EventSource.BT_AUDIO_DEVICE,
-                        summary = "Disconnected: ${dev.productName} (${deviceTypeLabel(dev.type)})",
-                        details = "id=${dev.id}",
-                    )
+                val entries = btRemoved.map { dev ->
+                    "Disconnected: ${dev.productName} (${deviceTypeLabel(dev.type)})" to "id=${dev.id}"
+                }
+                DiagnosticExecutors.background.invoke {
+                    entries.forEach { (summary, details) ->
+                        logRepository.record(
+                            source = EventSource.BT_AUDIO_DEVICE,
+                            summary = summary,
+                            details = details,
+                        )
+                    }
                 }
             }
             refresh()
@@ -102,15 +116,20 @@ class BluetoothAudioMonitor(
     }
 
     fun refresh() {
-        val hasPermission = BluetoothPermissions.hasBluetoothConnect(context)
-        val routes = queryActiveBluetoothAudioRoutes()
-        val bonded = if (hasPermission) queryBondedDevicesSafe() else emptyList()
-
-        _snapshot.value = BluetoothEnvironmentSnapshot(
-            hasBluetoothConnectPermission = hasPermission,
-            activeAudioRoutes = routes,
-            bondedDevices = bonded,
-        )
+        backgroundRunner {
+            val hasPermission = BluetoothPermissions.hasBluetoothConnect(context)
+            val routes = queryActiveBluetoothAudioRoutes()
+            val bonded = if (hasPermission) queryBondedDevicesSafe() else emptyList()
+            if (!started) return@backgroundRunner
+            val updated = BluetoothEnvironmentSnapshot(
+                hasBluetoothConnectPermission = hasPermission,
+                activeAudioRoutes = routes,
+                bondedDevices = bonded,
+            )
+            if (_snapshot.value != updated) {
+                _snapshot.value = updated
+            }
+        }
     }
 
     private fun queryActiveBluetoothAudioRoutes(): List<AudioRouteInfo> {

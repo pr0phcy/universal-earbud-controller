@@ -15,12 +15,16 @@ data class DeviceEnvironmentInfo(
     val appVersion: String,
 ) {
     companion object {
-        fun current(): DeviceEnvironmentInfo = DeviceEnvironmentInfo(
-            manufacturer = Build.MANUFACTURER.orEmpty(),
-            model = Build.MODEL.orEmpty(),
-            androidRelease = Build.VERSION.RELEASE.orEmpty(),
-            sdkInt = Build.VERSION.SDK_INT,
-            appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-        )
+        private val cachedCurrent: DeviceEnvironmentInfo by lazy {
+            DeviceEnvironmentInfo(
+                manufacturer = Build.MANUFACTURER.orEmpty(),
+                model = Build.MODEL.orEmpty(),
+                androidRelease = Build.VERSION.RELEASE.orEmpty(),
+                sdkInt = Build.VERSION.SDK_INT,
+                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            )
+        }
+
+        fun current(): DeviceEnvironmentInfo = cachedCurrent
     }
 }

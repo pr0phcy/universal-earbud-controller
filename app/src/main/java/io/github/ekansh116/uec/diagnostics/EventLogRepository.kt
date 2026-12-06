@@ -3,8 +3,9 @@ package io.github.ekansh116.uec.diagnostics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -26,6 +27,7 @@ class EventLogRepository(
 ) {
     private val lock = Any()
     private val nextId = AtomicLong(1L)
+    private val eventBuffer = ArrayDeque<DiagnosticEvent>(maxEntries)
     private var lastMonotonicMs: Long? = null
 
     private val _events = MutableStateFlow<List<DiagnosticEvent>>(emptyList())
@@ -59,11 +61,11 @@ class EventLogRepository(
                 isSynthetic = isSynthetic,
             )
 
-            val updated = buildList(minOf(_events.value.size + 1, maxEntries)) {
-                add(created)
-                _events.value.take(maxEntries - 1).forEach(::add)
+            if (eventBuffer.size >= maxEntries) {
+                eventBuffer.removeLast()
             }
-            _events.value = updated
+            eventBuffer.addFirst(created)
+            _events.value = eventBuffer.toList()
 
             if (!isSynthetic && source.isCapturedInput) {
                 val prev = _captureStats.value
@@ -82,6 +84,7 @@ class EventLogRepository(
     fun clear() {
         synchronized(lock) {
             lastMonotonicMs = null
+            eventBuffer.clear()
             _events.value = emptyList()
             _captureStats.value = CaptureEventStats()
         }
@@ -92,10 +95,11 @@ class EventLogRepository(
         connectedAudioSummary: String,
         sessionStatusSummary: String,
         foregroundCaptureSummary: String,
+        latencySummaryText: String? = null,
     ): String {
         val snapshot = _events.value.asReversed()
         val stats = _captureStats.value
-        val timeFormatter = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+        val zoneId = ZoneId.systemDefault()
 
         return buildString {
             appendLine("=== Universal Earbud Controller — Diagnostic Report ===")
@@ -109,11 +113,16 @@ class EventLogRepository(
             appendLine("Total Log Entries: ${snapshot.size}")
             appendLine()
 
+            if (!latencySummaryText.isNullOrBlank()) {
+                appendLine(latencySummaryText.trimEnd())
+                appendLine()
+            }
+
             if (snapshot.isEmpty()) {
                 appendLine("(No events recorded)")
             } else {
                 snapshot.forEach { event ->
-                    val ts = timeFormatter.format(Date(event.wallTimeMs))
+                    val ts = REPORT_TIME_FORMATTER.format(Instant.ofEpochMilli(event.wallTimeMs).atZone(zoneId))
                     val deltaStr = event.deltaFromPreviousMs?.let { "+${it}ms" } ?: "+0ms"
                     val syntheticTag = if (event.isSynthetic) " [SYNTHETIC - NOT HARDWARE]" else ""
                     appendLine("[$ts | $deltaStr] ${event.source.label}$syntheticTag: ${event.summary}")
@@ -136,6 +145,8 @@ class EventLogRepository(
 
     companion object {
         const val DEFAULT_CAPACITY = 300
+        private val REPORT_TIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
         val shared: EventLogRepository by lazy { EventLogRepository() }
     }
 }
