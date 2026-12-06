@@ -2,6 +2,7 @@ package io.github.ekansh116.uec.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 /**
  * User-selectable appearance mode stored separately from gesture mappings.
@@ -35,7 +36,7 @@ class SharedPrefsThemePreferenceStorage(context: Context) : ThemePreferenceStora
     }
 
     override fun save(preference: ThemePreference) {
-        prefs.edit().putString(KEY_THEME_PREF, preference.name).commit()
+        prefs.edit { putString(KEY_THEME_PREF, preference.name) }
     }
 
     companion object {

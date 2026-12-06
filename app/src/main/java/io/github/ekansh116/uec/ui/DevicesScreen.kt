@@ -32,7 +32,7 @@ import io.github.ekansh116.uec.input.BondedBluetoothDeviceInfo
 
 @Composable
 fun DevicesScreen(
-    state: DiagnosticUiState,
+    state: DevicesUiState,
     onRequestPermissions: () -> Unit,
     onInspectGatt: (BondedBluetoothDeviceInfo) -> Unit,
     onDisconnectGatt: () -> Unit,

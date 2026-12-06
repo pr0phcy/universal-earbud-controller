@@ -196,26 +196,42 @@ fun UecApp(
                         label = "destinationTransition",
                     ) { target ->
                         when (target) {
-                            UecDestination.CONTROLS -> ControlsScreen(
-                                state = state,
-                                onSetUecActive = onSetUecActive,
-                                onSetMappingEnabled = onSetMappingEnabled,
-                                onSetTriggerMapping = onSetTriggerMapping,
-                                onResetDefaultMappings = onResetDefaultMappings,
-                                onSelectCompatibilityMode = onSelectCompatibilityMode,
-                                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                                onRequestPermissions = onRequestPermissions,
-                                onOpenDevicesTab = { destination = UecDestination.DEVICES },
-                                onOpenThemeSelector = { showThemeSheet = true },
-                            )
-                            UecDestination.DEVICES -> DevicesScreen(
-                                state = state,
-                                onRequestPermissions = onRequestPermissions,
-                                onInspectGatt = onInspectGatt,
-                                onDisconnectGatt = onDisconnectGatt,
-                                onReadCharacteristic = onReadCharacteristic,
-                                onToggleGattNotify = onToggleGattNotify,
-                            )
+                            UecDestination.CONTROLS -> {
+                                val controlsState = remember(
+                                    state.themePreference,
+                                    state.hasNotificationsPermission,
+                                    state.bluetooth,
+                                    state.mediaProbe,
+                                    state.compatibilityMode,
+                                    state.accessibility,
+                                    state.mappingConfig,
+                                ) { state.toControlsUiState() }
+                                ControlsScreen(
+                                    state = controlsState,
+                                    onSetUecActive = onSetUecActive,
+                                    onSetMappingEnabled = onSetMappingEnabled,
+                                    onSetTriggerMapping = onSetTriggerMapping,
+                                    onResetDefaultMappings = onResetDefaultMappings,
+                                    onSelectCompatibilityMode = onSelectCompatibilityMode,
+                                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                                    onRequestPermissions = onRequestPermissions,
+                                    onOpenDevicesTab = { destination = UecDestination.DEVICES },
+                                    onOpenThemeSelector = { showThemeSheet = true },
+                                )
+                            }
+                            UecDestination.DEVICES -> {
+                                val devicesState = remember(state.bluetooth, state.gatt) {
+                                    state.toDevicesUiState()
+                                }
+                                DevicesScreen(
+                                    state = devicesState,
+                                    onRequestPermissions = onRequestPermissions,
+                                    onInspectGatt = onInspectGatt,
+                                    onDisconnectGatt = onDisconnectGatt,
+                                    onReadCharacteristic = onReadCharacteristic,
+                                    onToggleGattNotify = onToggleGattNotify,
+                                )
+                            }
                             UecDestination.DIAGNOSTICS -> DiagnosticsScreen(
                                 state = state,
                                 onStartProbe = onStartProbe,

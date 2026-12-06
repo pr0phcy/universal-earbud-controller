@@ -7,8 +7,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.ekansh116.uec.input.BluetoothPermissions
 
 class MainActivity : ComponentActivity() {
@@ -24,8 +26,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val initialState = viewModel.uiState.value
         setContent {
-            val state by viewModel.uiState.collectAsState()
+            val state by produceState(
+                initialValue = initialState,
+                key1 = viewModel.uiState,
+                key2 = this@MainActivity,
+            ) {
+                this@MainActivity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    viewModel.uiState.collect { value = it }
+                }
+            }
             UecTheme(preference = state.themePreference) {
                 UecApp(
                     state = state,

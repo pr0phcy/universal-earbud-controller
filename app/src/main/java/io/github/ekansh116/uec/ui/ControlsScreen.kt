@@ -39,7 +39,7 @@ import io.github.ekansh116.uec.mapping.NormalizedTrigger
 
 @Composable
 fun ControlsScreen(
-    state: DiagnosticUiState,
+    state: ControlsUiState,
     onSetUecActive: (Boolean) -> Unit,
     onSetMappingEnabled: (Boolean) -> Unit,
     onSetTriggerMapping: (NormalizedTrigger, MappedActionType) -> Unit,
