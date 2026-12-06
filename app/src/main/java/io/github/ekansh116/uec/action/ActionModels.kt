@@ -57,50 +57,59 @@ data class SwipeConfig(
         val anchorX = anchorXFraction.coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION)
         val anchorY = anchorYFraction.coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION)
 
-        val (startXFrac, startYFrac, endXFrac, endYFrac) = when (fingerDirection) {
-            Direction.UP -> Quad(
-                anchorX,
-                (anchorY + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
-                anchorX,
-                (anchorY - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+        return when (fingerDirection) {
+            Direction.UP -> ScreenSwipeCoordinates(
+                startX = width * anchorX,
+                startY = height * (anchorY + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+                endX = width * anchorX,
+                endY = height * (anchorY - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
             )
-            Direction.DOWN -> Quad(
-                anchorX,
-                (anchorY - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
-                anchorX,
-                (anchorY + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+            Direction.DOWN -> ScreenSwipeCoordinates(
+                startX = width * anchorX,
+                startY = height * (anchorY - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+                endX = width * anchorX,
+                endY = height * (anchorY + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
             )
-            Direction.LEFT -> Quad(
-                (anchorX + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
-                anchorY,
-                (anchorX - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
-                anchorY,
+            Direction.LEFT -> ScreenSwipeCoordinates(
+                startX = width * (anchorX + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+                startY = height * anchorY,
+                endX = width * (anchorX - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+                endY = height * anchorY,
             )
-            Direction.RIGHT -> Quad(
-                (anchorX - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
-                anchorY,
-                (anchorX + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
-                anchorY,
+            Direction.RIGHT -> ScreenSwipeCoordinates(
+                startX = width * (anchorX - halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+                startY = height * anchorY,
+                endX = width * (anchorX + halfDist).coerceIn(SAFE_MIN_FRACTION, SAFE_MAX_FRACTION),
+                endY = height * anchorY,
             )
         }
-
-        return ScreenSwipeCoordinates(
-            startX = width * startXFrac,
-            startY = height * startYFrac,
-            endX = width * endXFrac,
-            endY = height * endYFrac,
-        )
     }
-
-    private data class Quad(val sx: Float, val sy: Float, val ex: Float, val ey: Float)
 
     companion object {
         const val DEFAULT_DISTANCE_FRACTION = 0.45f
-        const val DEFAULT_DURATION_MS = 260L
+        const val DEFAULT_SCROLL_DURATION_MS = 100L
+        const val DEFAULT_SWIPE_DURATION_MS = 140L
+        const val DEFAULT_DURATION_MS = DEFAULT_SCROLL_DURATION_MS
         const val MIN_DISTANCE_FRACTION = 0.10f
         const val MAX_DISTANCE_FRACTION = 0.78f
         const val SAFE_MIN_FRACTION = 0.08f
         const val SAFE_MAX_FRACTION = 0.92f
+
+        fun forScroll(
+            distanceFraction: Float = DEFAULT_DISTANCE_FRACTION,
+            durationMs: Long = DEFAULT_SCROLL_DURATION_MS,
+        ): SwipeConfig = SwipeConfig(
+            distanceFraction = distanceFraction,
+            durationMs = durationMs,
+        )
+
+        fun forSwipe(
+            distanceFraction: Float = DEFAULT_DISTANCE_FRACTION,
+            durationMs: Long = DEFAULT_SWIPE_DURATION_MS,
+        ): SwipeConfig = SwipeConfig(
+            distanceFraction = distanceFraction,
+            durationMs = durationMs,
+        )
     }
 }
 
