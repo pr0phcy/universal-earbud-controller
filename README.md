@@ -1,6 +1,5 @@
 # Universal Earbud Controller (UEC)
 
-Well, well. Curiosity takes you to places, I guess.
 
 So, today I happened to think a little too much and ended up trying something I've always wondered about:
 
@@ -8,16 +7,14 @@ So, today I happened to think a little too much and ended up trying something I'
 
 Yeah, I know. I'm lazy asf for even thinking about something like this. O_O
 
-But like... what if?
+But like what if?
 
-Turns out, you absolutely can. And even better, you can make those little buttons do a whole lot more.
+Turns out you absolutely can. And even better you can make those little buttons do a lot more.
 
 This repository started because I was bored, didn't have exams, and apparently had nothing better to do than question the purpose of my headphone buttons. O.O
 
 Anyway, here we are.
-
 I'll try to keep exploring and adding more things to this project. There's probably a lot more these little buttons can do than we give them credit for.
-
 The other important details are below, if you feel like taking a look.
 
 # Thanks for stopping by! (●ˇ∀ˇ●)
