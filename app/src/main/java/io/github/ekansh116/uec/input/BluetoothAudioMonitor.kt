@@ -13,6 +13,10 @@ import android.os.Looper
 import io.github.ekansh116.uec.diagnostics.DiagnosticExecutors
 import io.github.ekansh116.uec.diagnostics.EventLogRepository
 import io.github.ekansh116.uec.diagnostics.EventSource
+import io.github.ekansh116.uec.profile.BondedDeviceCandidate
+import io.github.ekansh116.uec.profile.DeviceIdentity
+import io.github.ekansh116.uec.profile.DeviceIdentityResolver
+import io.github.ekansh116.uec.profile.DeviceProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +26,7 @@ data class AudioRouteInfo(
     val productName: String,
     val typeLabel: String,
     val isSink: Boolean,
+    val identity: DeviceIdentity = DeviceIdentity.UNAVAILABLE,
 )
 
 data class BondedBluetoothDeviceInfo(
@@ -30,12 +35,18 @@ data class BondedBluetoothDeviceInfo(
     val deviceTypeLabel: String,
     val bondStateLabel: String,
     internal val device: BluetoothDevice,
+    val identity: DeviceIdentity = DeviceIdentityResolver.fromComponents(
+        rawAddress = address,
+        rawDisplayName = name,
+        transportType = DeviceIdentityResolver.transportFromBluetoothDeviceTypeLabel(deviceTypeLabel),
+    ),
 )
 
 data class BluetoothEnvironmentSnapshot(
     val hasBluetoothConnectPermission: Boolean = false,
     val activeAudioRoutes: List<AudioRouteInfo> = emptyList(),
     val bondedDevices: List<BondedBluetoothDeviceInfo> = emptyList(),
+    val connectedIdentities: List<DeviceIdentity> = emptyList(),
 ) {
     fun conciseAudioSummary(): String {
         if (activeAudioRoutes.isEmpty()) return "No Bluetooth audio route active"
@@ -51,6 +62,7 @@ class BluetoothAudioMonitor(
     private val context: Context,
     private val logRepository: EventLogRepository = EventLogRepository.shared,
     private val backgroundRunner: (() -> Unit) -> Unit = DiagnosticExecutors::runBackground,
+    private val onSnapshotUpdated: ((BluetoothEnvironmentSnapshot) -> Unit)? = null,
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -118,33 +130,76 @@ class BluetoothAudioMonitor(
     fun refresh() {
         backgroundRunner {
             val hasPermission = BluetoothPermissions.hasBluetoothConnect(context)
-            val routes = queryActiveBluetoothAudioRoutes()
             val bonded = if (hasPermission) queryBondedDevicesSafe() else emptyList()
+            val bondedCandidates = bonded.map {
+                BondedDeviceCandidate(
+                    rawName = it.name,
+                    rawAddress = it.address,
+                    transportType = DeviceIdentityResolver.transportFromBluetoothDeviceTypeLabel(it.deviceTypeLabel),
+                )
+            }
+            val routes = queryActiveBluetoothAudioRoutes(
+                hasPermission = hasPermission,
+                bondedCandidates = bondedCandidates,
+            )
+            val connectedIdentities = DeviceIdentityResolver.deduplicateConnectedDevices(
+                routes.map { it.identity }
+            )
             if (!started) return@backgroundRunner
             val updated = BluetoothEnvironmentSnapshot(
                 hasBluetoothConnectPermission = hasPermission,
                 activeAudioRoutes = routes,
                 bondedDevices = bonded,
+                connectedIdentities = connectedIdentities,
             )
             if (_snapshot.value != updated) {
                 _snapshot.value = updated
             }
+            onSnapshotUpdated?.invoke(updated)
         }
     }
 
-    private fun queryActiveBluetoothAudioRoutes(): List<AudioRouteInfo> {
+    private fun queryActiveBluetoothAudioRoutes(
+        hasPermission: Boolean,
+        bondedCandidates: List<BondedDeviceCandidate>,
+    ): List<AudioRouteInfo> {
         val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         return outputs
             .filter(::isBluetoothAudioDevice)
             .map { info ->
+                val rawName = info.productName?.toString()
+                val label = deviceTypeLabel(info.type)
+                val routeAddress = extractAudioDeviceAddressSafe(info, hasPermission)
+                val transport = DeviceIdentityResolver.transportFromAudioTypeLabel(label)
+                val identity = DeviceIdentityResolver.resolveFromAudioRoute(
+                    productName = rawName,
+                    routeAddress = routeAddress,
+                    transportType = transport,
+                    routeId = info.id,
+                    bondedCandidates = bondedCandidates,
+                )
                 AudioRouteInfo(
                     id = info.id,
-                    productName = info.productName?.toString()?.ifBlank { "Unnamed Bluetooth Audio" }
+                    productName = rawName?.ifBlank { "Unnamed Bluetooth Audio" }
                         ?: "Unnamed Bluetooth Audio",
-                    typeLabel = deviceTypeLabel(info.type),
+                    typeLabel = label,
                     isSink = info.isSink,
+                    identity = identity,
                 )
             }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun extractAudioDeviceAddressSafe(
+        info: AudioDeviceInfo,
+        hasPermission: Boolean,
+    ): String? {
+        if (!hasPermission || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            info.address.takeIf { it.isNotBlank() }
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -207,5 +262,48 @@ class BluetoothAudioMonitor(
         BluetoothDevice.BOND_BONDING -> "Bonding"
         BluetoothDevice.BOND_NONE -> "Not Bonded"
         else -> "State($state)"
+    }
+
+    companion object {
+        private val sharedLock = Any()
+        // Safe: acquireShared initializes sharedMonitor strictly with context.applicationContext.
+        @SuppressLint("StaticFieldLeak")
+        private var sharedMonitor: BluetoothAudioMonitor? = null
+        private var sharedRefCount = 0
+
+        /**
+         * Acquires a reference-counted shared [BluetoothAudioMonitor] wired to
+         * [DeviceProfileRepository] so both the foreground service and UI stay synchronized
+         * without registering duplicate system audio callbacks.
+         */
+        fun acquireShared(context: Context): BluetoothAudioMonitor {
+            val appContext = context.applicationContext
+            val profileRepo = DeviceProfileRepository.getInstance(appContext)
+            return synchronized(sharedLock) {
+                val monitor = sharedMonitor ?: BluetoothAudioMonitor(
+                    context = appContext,
+                    logRepository = EventLogRepository.shared,
+                    backgroundRunner = DiagnosticExecutors::runBackground,
+                    onSnapshotUpdated = { snapshot ->
+                        profileRepo.onConnectedDevicesChanged(snapshot.connectedIdentities)
+                    },
+                ).also { sharedMonitor = it }
+                sharedRefCount++
+                monitor.start()
+                monitor.refresh()
+                monitor
+            }
+        }
+
+        fun releaseShared() {
+            synchronized(sharedLock) {
+                if (sharedRefCount > 0) {
+                    sharedRefCount--
+                }
+                if (sharedRefCount == 0) {
+                    sharedMonitor?.stop()
+                }
+            }
+        }
     }
 }

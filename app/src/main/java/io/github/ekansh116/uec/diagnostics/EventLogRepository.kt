@@ -96,6 +96,7 @@ class EventLogRepository(
         sessionStatusSummary: String,
         foregroundCaptureSummary: String,
         latencySummaryText: String? = null,
+        activeProfileSummary: String? = null,
     ): String {
         val snapshot = _events.value.asReversed()
         val stats = _captureStats.value
@@ -107,6 +108,9 @@ class EventLogRepository(
             appendLine("Android: ${env.androidRelease} (API ${env.sdkInt})")
             appendLine("App Version: ${env.appVersion}")
             appendLine("Bluetooth Audio: $connectedAudioSummary")
+            if (!activeProfileSummary.isNullOrBlank()) {
+                appendLine("Active Profile: $activeProfileSummary")
+            }
             appendLine("MediaSession Probe: $sessionStatusSummary")
             appendLine("Foreground Key Capture: $foregroundCaptureSummary")
             appendLine("Hardware/Input Events Received: ${stats.eventsReceivedCount}")

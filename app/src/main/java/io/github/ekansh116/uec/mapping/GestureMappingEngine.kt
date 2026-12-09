@@ -30,6 +30,10 @@ class GestureMappingEngine(
     private val diagnosticDispatcher: ((() -> Unit) -> Unit) = { it() },
     private val nanoClock: () -> Long = ::monotonicNanos,
     private val uptimeMillisClock: () -> Long = ::monotonicUptimeMillis,
+    private val activeMappingProvider: () -> ActiveMappingSnapshot = {
+        ActiveMappingSnapshot(configuration = mappingRepository.currentSnapshot())
+    },
+    private val onTriggerObserved: ((profileId: String?, trigger: NormalizedTrigger, rawKeyCode: Int?) -> Unit)? = null,
 ) {
 
     fun onMediaKeyEvent(
@@ -72,6 +76,7 @@ class GestureMappingEngine(
             is InputNormalizer.NormalizationOutcome.Accepted -> dispatchTrigger(
                 traceId = traceId,
                 trigger = outcome.trigger,
+                rawKeyCode = keyCode,
                 eventReceivedNs = eventReceivedNs,
                 eventNormalizedNs = normalizedNs,
                 frameworkEventTimeMs = eventTimeMs,
@@ -116,6 +121,7 @@ class GestureMappingEngine(
         return dispatchTrigger(
             traceId = traceId,
             trigger = accepted,
+            rawKeyCode = null,
             eventReceivedNs = eventReceivedNs,
             eventNormalizedNs = normalizedNs,
             logAccepted = {
@@ -132,13 +138,15 @@ class GestureMappingEngine(
     private fun dispatchTrigger(
         traceId: Long,
         trigger: NormalizedTrigger,
+        rawKeyCode: Int?,
         eventReceivedNs: Long,
         eventNormalizedNs: Long,
         frameworkEventTimeMs: Long = 0L,
         eventReceivedUptimeMs: Long = 0L,
         logAccepted: () -> Unit,
     ): Boolean {
-        val config = mappingRepository.currentSnapshot()
+        val activeSnapshot = activeMappingProvider()
+        val config = activeSnapshot.configuration
         val mappedAction = if (config.isEnabled) config.actionFor(trigger) else null
         val uecAction = mappedAction
             ?.takeIf { it != MappedActionType.NONE }
@@ -146,8 +154,9 @@ class GestureMappingEngine(
         val resolvedNs = nanoClock()
 
         diagnosticDispatcher {
+            onTriggerObserved?.invoke(activeSnapshot.profileId, trigger, rawKeyCode)
             logAccepted()
-            recordMappingResolution(traceId, trigger, config, mappedAction, uecAction != null)
+            recordMappingResolution(traceId, trigger, activeSnapshot, mappedAction, uecAction != null)
         }
 
         if (uecAction == null) {
@@ -211,20 +220,23 @@ class GestureMappingEngine(
     private fun recordMappingResolution(
         traceId: Long,
         trigger: NormalizedTrigger,
-        config: MappingConfiguration,
+        activeSnapshot: ActiveMappingSnapshot,
         mappedAction: MappedActionType?,
         willExecute: Boolean,
     ) {
+        val config = activeSnapshot.configuration
+        val profilePrefix = activeSnapshot.profileName?.let { "profile='$it', " }.orEmpty()
         val mappingSnapshotText = NormalizedTrigger.entries.joinToString(", ") {
             "${it.name}->${config.actionFor(it).name}"
         }
-        traceLog(traceId, "MAPPING: enabled=${config.isEnabled} | [$mappingSnapshotText]")
+        traceLog(traceId, "MAPPING: ${profilePrefix}enabled=${config.isEnabled} | [$mappingSnapshotText]")
 
         if (!config.isEnabled || mappedAction == null) {
             traceLog(traceId, "RESOLVED_ACTION: NONE (master switch disabled)")
             logRepository.record(
                 source = EventSource.MAPPING_ENGINE,
                 summary = "[id=$traceId] Resolved: Ignored (mapping disabled)",
+                details = activeSnapshot.profileName?.let { "profile=$it" }.orEmpty(),
             )
             return
         }
@@ -235,6 +247,7 @@ class GestureMappingEngine(
             logRepository.record(
                 source = EventSource.MAPPING_ENGINE,
                 summary = "[id=$traceId] Resolved: ${trigger.name} -> Disabled (no action)",
+                details = activeSnapshot.profileName?.let { "profile=$it" }.orEmpty(),
             )
             return
         }
@@ -242,7 +255,7 @@ class GestureMappingEngine(
         logRepository.record(
             source = EventSource.MAPPING_ENGINE,
             summary = "[id=$traceId] Resolved: ${trigger.name} -> ${mappedAction.label}",
-            details = "config=[$mappingSnapshotText]",
+            details = "${profilePrefix}config=[$mappingSnapshotText]",
         )
     }
 

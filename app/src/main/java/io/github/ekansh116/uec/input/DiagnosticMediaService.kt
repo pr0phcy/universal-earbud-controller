@@ -36,6 +36,7 @@ import io.github.ekansh116.uec.mapping.GestureMappingEngine
 import io.github.ekansh116.uec.mapping.InputNormalizer
 import io.github.ekansh116.uec.mapping.MappingRepository
 import io.github.ekansh116.uec.mapping.NormalizedTrigger
+import io.github.ekansh116.uec.profile.DeviceProfileRepository
 import io.github.ekansh116.uec.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,6 +86,7 @@ class DiagnosticMediaService : Service() {
     private val inputNormalizer = InputNormalizer()
     private lateinit var audioManager: AudioManager
     private lateinit var hfpVendorReceiver: HfpVendorEventReceiver
+    private lateinit var deviceProfileRepository: DeviceProfileRepository
     private lateinit var mappingEngine: GestureMappingEngine
 
     private var mediaSession: MediaSession? = null
@@ -255,12 +257,22 @@ class DiagnosticMediaService : Service() {
         super.onCreate()
         tornDown = false
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        deviceProfileRepository = DeviceProfileRepository.getInstance(this)
+        BluetoothAudioMonitor.acquireShared(this)
         mappingEngine = GestureMappingEngine(
             inputNormalizer = inputNormalizer,
             mappingRepository = MappingRepository.getInstance(this),
             actionExecutor = AccessibilityActionExecutor.shared,
             logRepository = logRepository,
             diagnosticDispatcher = DiagnosticExecutors.background,
+            activeMappingProvider = deviceProfileRepository::currentActiveMappingSnapshot,
+            onTriggerObserved = { profileId, trigger, rawKeyCode ->
+                deviceProfileRepository.recordObservedInput(
+                    trigger = trigger,
+                    rawKeyCode = rawKeyCode,
+                    profileId = profileId,
+                )
+            },
         )
         hfpVendorReceiver = HfpVendorEventReceiver(logRepository)
         ensureNotificationChannel()
@@ -318,6 +330,7 @@ class DiagnosticMediaService : Service() {
             stopSilentAudioTrack()
             releaseAudioFocus()
             unregisterAudioPlaybackObserver()
+            BluetoothAudioMonitor.releaseShared()
             hfpVendorReceiver.unregister(this)
             inputNormalizer.reset()
             mediaSession?.run {
