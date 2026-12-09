@@ -11,6 +11,39 @@ interface MappingStorage {
     fun save(configuration: MappingConfiguration)
 }
 
+/**
+ * Immutable snapshot pairing the active mapping table with optional profile identity context
+ * for lock-free hot-path reads in [GestureMappingEngine].
+ */
+data class ActiveMappingSnapshot(
+    val profileId: String? = null,
+    val profileName: String? = null,
+    val configuration: MappingConfiguration = MappingConfiguration(),
+)
+
+internal object MappingPrefsSchema {
+    const val PREFS_NAME = "uec_mappings"
+    const val KEY_ENABLED = "mapping_enabled"
+
+    fun keyForTrigger(trigger: NormalizedTrigger): String = "trigger_${trigger.name}"
+
+    fun loadFrom(
+        getBoolean: (key: String, default: Boolean) -> Boolean,
+        getString: (key: String) -> String?,
+    ): MappingConfiguration {
+        val enabled = getBoolean(KEY_ENABLED, true)
+        val defaults = MappingConfiguration.defaultMappings()
+        val loaded = NormalizedTrigger.entries.associateWith { trigger ->
+            val storedName = getString(keyForTrigger(trigger))
+            val parsed = storedName?.let { name ->
+                MappedActionType.entries.firstOrNull { it.name == name }
+            }
+            parsed ?: defaults.getValue(trigger)
+        }
+        return MappingConfiguration(isEnabled = enabled, mappings = loaded)
+    }
+}
+
 class InMemoryMappingStorage(
     private var current: MappingConfiguration = MappingConfiguration(),
 ) : MappingStorage {
@@ -21,37 +54,22 @@ class InMemoryMappingStorage(
 }
 
 class SharedPrefsMappingStorage(context: Context) : MappingStorage {
-    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = context.getSharedPreferences(MappingPrefsSchema.PREFS_NAME, Context.MODE_PRIVATE)
 
-    override fun load(): MappingConfiguration {
-        val enabled = prefs.getBoolean(KEY_ENABLED, true)
-        val defaults = MappingConfiguration.defaultMappings()
-        val loaded = NormalizedTrigger.entries.associateWith { trigger ->
-            val storedName = prefs.getString(keyForTrigger(trigger), null)
-            val parsed = storedName?.let { name ->
-                MappedActionType.entries.firstOrNull { it.name == name }
-            }
-            parsed ?: defaults.getValue(trigger)
-        }
-        return MappingConfiguration(isEnabled = enabled, mappings = loaded)
-    }
+    override fun load(): MappingConfiguration = MappingPrefsSchema.loadFrom(
+        getBoolean = { key, default -> prefs.getBoolean(key, default) },
+        getString = { key -> prefs.getString(key, null) },
+    )
 
     override fun save(configuration: MappingConfiguration) {
         prefs.edit().apply {
-            putBoolean(KEY_ENABLED, configuration.isEnabled)
+            putBoolean(MappingPrefsSchema.KEY_ENABLED, configuration.isEnabled)
             NormalizedTrigger.entries.forEach { trigger ->
-                putString(keyForTrigger(trigger), configuration.actionFor(trigger).name)
+                putString(MappingPrefsSchema.keyForTrigger(trigger), configuration.actionFor(trigger).name)
             }
             // Apply asynchronously off the main thread; SharedPreferences updates in-memory cache immediately.
             apply()
         }
-    }
-
-    private fun keyForTrigger(trigger: NormalizedTrigger): String = "trigger_${trigger.name}"
-
-    companion object {
-        private const val PREFS_NAME = "uec_mappings"
-        private const val KEY_ENABLED = "mapping_enabled"
     }
 }
 
@@ -92,6 +110,18 @@ class MappingRepository(
             val updated = MappingConfiguration()
             storage.save(updated)
             _configuration.value = updated
+        }
+    }
+
+    /**
+     * Updates the in-memory active mapping snapshot (for example when switching device profiles)
+     * without overwriting legacy global preferences.
+     */
+    internal fun replaceActiveSnapshot(configuration: MappingConfiguration) {
+        synchronized(lock) {
+            if (_configuration.value != configuration) {
+                _configuration.value = configuration
+            }
         }
     }
 
