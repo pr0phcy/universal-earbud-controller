@@ -53,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.ekansh116.uec.mapping.MappedActionType
 import io.github.ekansh116.uec.mapping.NormalizedTrigger
+import io.github.ekansh116.uec.profile.CapabilityClassification
+import io.github.ekansh116.uec.profile.TriggerCapabilityStatus
 
 enum class UecStatusTone {
     OPERATIONAL,
@@ -395,6 +397,7 @@ fun MappingRowItem(
     mappingEnabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    capabilityStatus: TriggerCapabilityStatus? = null,
 ) {
     val palette = UecPalette.current
     val isAssigned = selectedAction != MappedActionType.NONE
@@ -416,12 +419,20 @@ fun MappingRowItem(
                 .padding(end = UecSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = triggerEditorialName(trigger),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = palette.inkPrimary,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = triggerEditorialName(trigger),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.inkPrimary,
+                )
+                capabilityStatus?.let { status ->
+                    CapabilityStatusTag(status = status)
+                }
+            }
             Text(
                 text = triggerEditorialHint(trigger),
                 style = MaterialTheme.typography.bodySmall,
@@ -457,6 +468,44 @@ fun MappingRowItem(
                 UecIcons.ChevronRight(color = palette.inkTertiary, size = 14.dp)
             }
         }
+    }
+}
+
+@Composable
+fun CapabilityStatusTag(
+    status: TriggerCapabilityStatus,
+    modifier: Modifier = Modifier,
+) {
+    val palette = UecPalette.current
+    val (label, fg, bg) = when (status.classification) {
+        CapabilityClassification.DETECTED -> Triple(
+            "Detected",
+            palette.statusOk,
+            palette.statusOkSurface,
+        )
+        CapabilityClassification.CONFIGURED -> Triple(
+            "Configured",
+            palette.statusWarn,
+            palette.statusWarnSurface,
+        )
+        CapabilityClassification.UNKNOWN -> Triple(
+            "Unknown",
+            palette.statusNeutral,
+            palette.statusNeutralSurface,
+        )
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            maxLines = 1,
+        )
     }
 }
 

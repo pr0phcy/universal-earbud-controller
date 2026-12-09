@@ -410,12 +410,29 @@ fun DiagnosticsScreen(
             val activeSnapshot = NormalizedTrigger.entries.joinToString(", ") {
                 "${it.name}->${state.mappingConfig.actionFor(it).label}"
             }
+            val capabilitySnapshot = state.activeCapabilities.summaryLine(state.mappingConfig)
             CollapsibleDiagnosticSection(
                 title = "Mapping Resolution",
-                summaryValue = if (state.mappingConfig.isEnabled) "active" else "disabled",
+                summaryValue = if (state.mappingConfig.isEnabled) {
+                    "${state.activeProfile.displayName} • active"
+                } else {
+                    "${state.activeProfile.displayName} • disabled"
+                },
                 tone = if (state.mappingConfig.isEnabled) UecStatusTone.OPERATIONAL else UecStatusTone.ATTENTION,
                 initiallyExpanded = false,
             ) {
+                SpecKeyValueRow(
+                    label = "Active Profile",
+                    value = "${state.activeProfile.displayName} (${state.selectionReason.label})",
+                    isMonospace = true,
+                )
+                HairlineDivider()
+                SpecKeyValueRow(
+                    label = "Profile ID / Identity",
+                    value = "${state.activeProfile.id} | ${state.activeProfile.deviceIdentity?.displaySummary() ?: "fallback/unbound"}",
+                    isMonospace = true,
+                )
+                HairlineDivider()
                 SpecKeyValueRow(
                     label = "Execution Enabled",
                     value = state.mappingConfig.isEnabled.toString(),
@@ -425,6 +442,12 @@ fun DiagnosticsScreen(
                 SpecKeyValueRow(
                     label = "Active Table",
                     value = activeSnapshot,
+                    isMonospace = true,
+                )
+                HairlineDivider()
+                SpecKeyValueRow(
+                    label = "Capabilities",
+                    value = capabilitySnapshot,
                     isMonospace = true,
                 )
                 HairlineDivider()

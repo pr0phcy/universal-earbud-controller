@@ -66,6 +66,7 @@ enum class UecDestination(val label: String) {
 @Composable
 fun UecApp(
     state: DiagnosticUiState,
+    profileCallbacks: ProfileCallbacks,
     onRequestPermissions: () -> Unit,
     onSetUecActive: (Boolean) -> Unit,
     onSelectThemePreference: (ThemePreference) -> Unit,
@@ -205,9 +206,15 @@ fun UecApp(
                                     state.compatibilityMode,
                                     state.accessibility,
                                     state.mappingConfig,
+                                    state.activeProfile,
+                                    state.activeCapabilities,
+                                    state.selectionReason,
+                                    state.profiles,
+                                    state.unmatchedConnectedDevice,
                                 ) { state.toControlsUiState() }
                                 ControlsScreen(
                                     state = controlsState,
+                                    profileCallbacks = profileCallbacks,
                                     onSetUecActive = onSetUecActive,
                                     onSetMappingEnabled = onSetMappingEnabled,
                                     onSetTriggerMapping = onSetTriggerMapping,
@@ -220,11 +227,20 @@ fun UecApp(
                                 )
                             }
                             UecDestination.DEVICES -> {
-                                val devicesState = remember(state.bluetooth, state.gatt) {
+                                val devicesState = remember(
+                                    state.bluetooth,
+                                    state.gatt,
+                                    state.profiles,
+                                    state.capabilitiesByProfileId,
+                                    state.activeProfile,
+                                    state.selectionReason,
+                                    state.unmatchedConnectedDevice,
+                                ) {
                                     state.toDevicesUiState()
                                 }
                                 DevicesScreen(
                                     state = devicesState,
+                                    profileCallbacks = profileCallbacks,
                                     onRequestPermissions = onRequestPermissions,
                                     onInspectGatt = onInspectGatt,
                                     onDisconnectGatt = onDisconnectGatt,

@@ -37,8 +37,14 @@ import io.github.ekansh116.uec.input.KeyEventFormatter
 import io.github.ekansh116.uec.input.MediaProbeStatus
 import io.github.ekansh116.uec.mapping.MappedActionType
 import io.github.ekansh116.uec.mapping.MappingConfiguration
-import io.github.ekansh116.uec.mapping.MappingRepository
 import io.github.ekansh116.uec.mapping.NormalizedTrigger
+import io.github.ekansh116.uec.profile.DeviceCapabilities
+import io.github.ekansh116.uec.profile.DeviceIdentity
+import io.github.ekansh116.uec.profile.DeviceIdentityReference
+import io.github.ekansh116.uec.profile.DeviceProfile
+import io.github.ekansh116.uec.profile.DeviceProfileRepository
+import io.github.ekansh116.uec.profile.DeviceProfileRepositoryState
+import io.github.ekansh116.uec.profile.ProfileSelectionReason
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -71,12 +77,22 @@ data class ControlsUiState(
     val compatibilityMode: AudioCompatibilityMode = AudioCompatibilityMode.COMBINED,
     val accessibility: AccessibilityEngineState = AccessibilityEngineState(),
     val mappingConfig: MappingConfiguration = MappingConfiguration(),
+    val activeProfile: DeviceProfile = DeviceProfile.createDefaultFallback(createdAtMs = 0L),
+    val activeCapabilities: DeviceCapabilities = DeviceCapabilities.empty(),
+    val selectionReason: ProfileSelectionReason = ProfileSelectionReason.DEFAULT_FALLBACK,
+    val availableProfiles: List<DeviceProfile> = emptyList(),
+    val unmatchedConnectedDevice: DeviceIdentity? = null,
 )
 
 @Immutable
 data class DevicesUiState(
     val bluetooth: BluetoothEnvironmentSnapshot = BluetoothEnvironmentSnapshot(),
     val gatt: GattDiscoveryState = GattDiscoveryState(),
+    val profiles: List<DeviceProfile> = emptyList(),
+    val capabilitiesByProfileId: Map<String, DeviceCapabilities> = emptyMap(),
+    val activeProfile: DeviceProfile = DeviceProfile.createDefaultFallback(createdAtMs = 0L),
+    val selectionReason: ProfileSelectionReason = ProfileSelectionReason.DEFAULT_FALLBACK,
+    val unmatchedConnectedDevice: DeviceIdentity? = null,
 )
 
 @Immutable
@@ -91,6 +107,12 @@ data class DiagnosticUiState(
     val gatt: GattDiscoveryState = GattDiscoveryState(),
     val accessibility: AccessibilityEngineState = AccessibilityEngineState(),
     val mappingConfig: MappingConfiguration = MappingConfiguration(),
+    val profiles: List<DeviceProfile> = emptyList(),
+    val capabilitiesByProfileId: Map<String, DeviceCapabilities> = emptyMap(),
+    val activeProfile: DeviceProfile = DeviceProfile.createDefaultFallback(createdAtMs = 0L),
+    val activeCapabilities: DeviceCapabilities = DeviceCapabilities.empty(),
+    val selectionReason: ProfileSelectionReason = ProfileSelectionReason.DEFAULT_FALLBACK,
+    val unmatchedConnectedDevice: DeviceIdentity? = null,
     val actionTest: ActionTestParameters = ActionTestParameters(),
     val events: List<DiagnosticEvent> = emptyList(),
     val captureStats: CaptureEventStats = CaptureEventStats(),
@@ -105,11 +127,21 @@ data class DiagnosticUiState(
         compatibilityMode = compatibilityMode,
         accessibility = accessibility,
         mappingConfig = mappingConfig,
+        activeProfile = activeProfile,
+        activeCapabilities = activeCapabilities,
+        selectionReason = selectionReason,
+        availableProfiles = profiles,
+        unmatchedConnectedDevice = unmatchedConnectedDevice,
     )
 
     fun toDevicesUiState(): DevicesUiState = DevicesUiState(
         bluetooth = bluetooth,
         gatt = gatt,
+        profiles = profiles,
+        capabilitiesByProfileId = capabilitiesByProfileId,
+        activeProfile = activeProfile,
+        selectionReason = selectionReason,
+        unmatchedConnectedDevice = unmatchedConnectedDevice,
     )
 }
 
@@ -119,9 +151,9 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     private val logRepository = EventLogRepository.shared
     private val latencyRepository = LatencyMetricsRepository.shared
     private val actionExecutor = AccessibilityActionExecutor.shared
-    private val mappingRepository = MappingRepository.getInstance(appContext)
+    private val profileRepository = DeviceProfileRepository.getInstance(appContext)
     private val themeStorage = SharedPrefsThemePreferenceStorage(appContext)
-    private val bluetoothMonitor = BluetoothAudioMonitor(appContext, logRepository)
+    private val bluetoothMonitor = BluetoothAudioMonitor.acquireShared(appContext)
     private val gattManager = BleGattDiscoveryManager(appContext, logRepository)
 
     private val _themePreference = MutableStateFlow(themeStorage.load())
@@ -136,7 +168,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         val compatibilityMode: AudioCompatibilityMode,
         val foregroundKeyCaptureEnabled: Boolean,
         val hasNotificationsPermission: Boolean,
-        val mappingConfig: MappingConfiguration,
+        val profileState: DeviceProfileRepositoryState,
         val actionTest: ActionTestParameters,
         val statusBanner: String?,
     )
@@ -146,7 +178,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         _compatibilityMode,
         _foregroundKeyCaptureEnabled,
         _hasNotificationsPermission,
-        mappingRepository.configuration,
+        profileRepository.state,
         _actionTest,
         _statusBanner,
     ) { args ->
@@ -155,7 +187,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             compatibilityMode = args[1] as AudioCompatibilityMode,
             foregroundKeyCaptureEnabled = args[2] as Boolean,
             hasNotificationsPermission = args[3] as Boolean,
-            mappingConfig = args[4] as MappingConfiguration,
+            profileState = args[4] as DeviceProfileRepositoryState,
             actionTest = args[5] as ActionTestParameters,
             statusBanner = args[6] as String?,
         )
@@ -196,6 +228,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         telemetrySnapshot,
         localControls,
     ) { services, telemetry, local ->
+        val ps = local.profileState
         DiagnosticUiState(
             env = DeviceEnvironmentInfo.current(),
             themePreference = local.themePreference,
@@ -206,7 +239,13 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
             foregroundKeyCaptureEnabled = local.foregroundKeyCaptureEnabled,
             gatt = services.gatt,
             accessibility = services.a11y,
-            mappingConfig = local.mappingConfig,
+            mappingConfig = ps.activeProfile.mappingConfig,
+            profiles = ps.profiles,
+            capabilitiesByProfileId = ps.capabilitiesByProfileId,
+            activeProfile = ps.activeProfile,
+            activeCapabilities = ps.activeCapabilities,
+            selectionReason = ps.selectionReason,
+            unmatchedConnectedDevice = ps.unmatchedConnectedDevice,
             actionTest = local.actionTest,
             events = telemetry.events,
             captureStats = telemetry.stats,
@@ -222,12 +261,11 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         )
 
     init {
-        bluetoothMonitor.start()
         refreshAccessibilityStatusAsync()
     }
 
     override fun onCleared() {
-        bluetoothMonitor.stop()
+        BluetoothAudioMonitor.releaseShared()
         gattManager.disconnect()
         super.onCleared()
     }
@@ -256,8 +294,8 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setUecActive(active: Boolean) {
         if (active) {
-            if (!mappingRepository.currentSnapshot().isEnabled) {
-                mappingRepository.setMappingEnabled(true)
+            if (!profileRepository.currentActiveMappingSnapshot().configuration.isEnabled) {
+                profileRepository.setActiveMappingEnabled(true)
             }
             DiagnosticMediaService.start(appContext, _compatibilityMode.value)
             _statusBanner.value = if (actionExecutor.state.value.isServiceConnected) {
@@ -288,36 +326,168 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setMappingEnabled(enabled: Boolean) {
-        mappingRepository.setMappingEnabled(enabled)
+        profileRepository.setActiveMappingEnabled(enabled)
         DiagnosticExecutors.background.invoke {
+            val activeName = profileRepository.currentActiveMappingSnapshot().profileName ?: "Active"
             logRepository.record(
                 source = EventSource.MAPPING_ENGINE,
-                summary = "Earbud mapping ${if (enabled) "enabled" else "disabled"}",
+                summary = "Earbud mapping ${if (enabled) "enabled" else "disabled"} ($activeName)",
             )
         }
         _statusBanner.value = if (enabled) "Action execution enabled" else "Action execution paused"
     }
 
     fun setTriggerMapping(trigger: NormalizedTrigger, action: MappedActionType) {
-        mappingRepository.setMapping(trigger, action)
+        profileRepository.setActiveMapping(trigger, action)
         DiagnosticExecutors.background.invoke {
+            val activeName = profileRepository.currentActiveMappingSnapshot().profileName ?: "Active"
             logRepository.record(
                 source = EventSource.MAPPING_ENGINE,
-                summary = "Updated mapping: ${trigger.name} -> ${action.label}",
+                summary = "Updated mapping ($activeName): ${trigger.name} -> ${action.label}",
             )
         }
         _statusBanner.value = "${triggerEditorialName(trigger)} → ${action.label}"
     }
 
     fun resetDefaultMappings() {
-        mappingRepository.resetDefaults()
+        profileRepository.resetActiveMappings()
         DiagnosticExecutors.background.invoke {
+            val activeName = profileRepository.currentActiveMappingSnapshot().profileName ?: "Active"
             logRepository.record(
                 source = EventSource.MAPPING_ENGINE,
-                summary = "Mappings reset to defaults",
+                summary = "Mappings reset to defaults ($activeName)",
             )
         }
         _statusBanner.value = "Mappings reset to defaults"
+    }
+
+    fun selectProfile(profileId: String) {
+        if (profileRepository.selectProfile(profileId)) {
+            val selected = profileRepository.currentState().activeProfile
+            DiagnosticExecutors.background.invoke {
+                logRepository.record(
+                    source = EventSource.MAPPING_ENGINE,
+                    summary = "Active profile selected: ${selected.displayName}",
+                    details = "profileId=${selected.id}",
+                )
+            }
+            _statusBanner.value = "Active profile: ${selected.displayName}"
+        }
+    }
+
+    fun createProfile(
+        displayName: String,
+        deviceIdentity: DeviceIdentityReference?,
+        copyFromProfileId: String?,
+        notes: String,
+        autoActivateOnConnect: Boolean,
+        activateImmediately: Boolean,
+    ) {
+        val created = profileRepository.createProfile(
+            displayName = displayName,
+            deviceIdentity = deviceIdentity,
+            copyMappingsFromProfileId = copyFromProfileId,
+            notes = notes,
+            autoActivateOnConnect = autoActivateOnConnect,
+            activateImmediately = activateImmediately,
+        )
+        DiagnosticExecutors.background.invoke {
+            logRepository.record(
+                source = EventSource.MAPPING_ENGINE,
+                summary = "Created profile: ${created.displayName}",
+                details = "id=${created.id}, active=$activateImmediately",
+            )
+        }
+        _statusBanner.value = if (activateImmediately) {
+            "Created & activated '${created.displayName}'"
+        } else {
+            "Created profile '${created.displayName}'"
+        }
+    }
+
+    fun updateProfile(
+        profileId: String,
+        displayName: String,
+        notes: String,
+        autoActivateOnConnect: Boolean,
+        deviceIdentity: DeviceIdentityReference?,
+    ) {
+        val updated = profileRepository.updateProfile(
+            profileId = profileId,
+            displayName = displayName,
+            notes = notes,
+            autoActivateOnConnect = autoActivateOnConnect,
+            deviceIdentity = deviceIdentity,
+        ) ?: return
+        DiagnosticExecutors.background.invoke {
+            logRepository.record(
+                source = EventSource.MAPPING_ENGINE,
+                summary = "Updated profile: ${updated.displayName}",
+                details = "id=${updated.id}",
+            )
+        }
+        _statusBanner.value = "Saved '${updated.displayName}'"
+    }
+
+    fun duplicateProfile(
+        profileId: String,
+        newDisplayName: String? = null,
+        preserveDeviceBinding: Boolean = false,
+        activateImmediately: Boolean = false,
+    ) {
+        val duplicated = profileRepository.duplicateProfile(
+            sourceProfileId = profileId,
+            newDisplayName = newDisplayName,
+            preserveDeviceBinding = preserveDeviceBinding,
+            activateImmediately = activateImmediately,
+        ) ?: return
+        DiagnosticExecutors.background.invoke {
+            logRepository.record(
+                source = EventSource.MAPPING_ENGINE,
+                summary = "Duplicated profile: ${duplicated.displayName}",
+                details = "id=${duplicated.id}",
+            )
+        }
+        _statusBanner.value = "Duplicated as '${duplicated.displayName}'"
+    }
+
+    fun deleteProfile(profileId: String) {
+        val targetName = profileRepository.currentState().profiles.firstOrNull { it.id == profileId }?.displayName
+        if (profileRepository.deleteProfile(profileId)) {
+            DiagnosticExecutors.background.invoke {
+                logRepository.record(
+                    source = EventSource.MAPPING_ENGINE,
+                    summary = "Deleted profile: ${targetName ?: profileId}",
+                )
+            }
+            _statusBanner.value = "Deleted '${targetName ?: "profile"}'"
+        }
+    }
+
+    fun setProfileMappingEnabled(profileId: String, enabled: Boolean) {
+        profileRepository.setProfileMappingEnabled(profileId, enabled)
+    }
+
+    fun setProfileTriggerMapping(
+        profileId: String,
+        trigger: NormalizedTrigger,
+        action: MappedActionType,
+    ) {
+        if (profileRepository.setProfileMapping(profileId, trigger, action)) {
+            _statusBanner.value = "${triggerEditorialName(trigger)} → ${action.label}"
+        }
+    }
+
+    fun resetProfileMappings(profileId: String) {
+        if (profileRepository.resetProfileMappings(profileId)) {
+            _statusBanner.value = "Profile mappings reset to defaults"
+        }
+    }
+
+    fun resetProfileCapabilities(profileId: String) {
+        if (profileRepository.resetProfileCapabilities(profileId)) {
+            _statusBanner.value = "Observed capabilities cleared"
+        }
     }
 
     fun setForegroundKeyCaptureEnabled(enabled: Boolean) {
@@ -463,12 +633,18 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 append(if (state.foregroundKeyCaptureEnabled) "Enabled (MainActivity.dispatchKeyEvent)" else "Disabled")
                 append(" | A11y(enabled=${liveA11y.isServiceEnabledInSettings}, connected=${liveA11y.isServiceConnected}, fg=${liveA11y.foregroundPackage ?: "none"})")
             }
+            val activeProfileSummary = buildString {
+                append("${state.activeProfile.displayName} (id=${state.activeProfile.id}, ")
+                append("reason=${state.selectionReason.label}, ")
+                append("identity=${state.activeProfile.deviceIdentity?.displaySummary() ?: "none/fallback"})")
+            }
             val report = logRepository.buildDiagnosticReport(
                 env = state.env,
                 connectedAudioSummary = state.bluetooth.conciseAudioSummary(),
                 sessionStatusSummary = sessionSummary,
                 foregroundCaptureSummary = fgSummary,
                 latencySummaryText = latencyRepository.formatReportSummary(),
+                activeProfileSummary = activeProfileSummary,
             )
 
             withContext(Dispatchers.Main) {

@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.ekansh116.uec.input.BluetoothPermissions
@@ -37,9 +38,23 @@ class MainActivity : ComponentActivity() {
                     viewModel.uiState.collect { value = it }
                 }
             }
+            val profileCallbacks = remember(viewModel) {
+                ProfileCallbacks(
+                    onSelectProfile = viewModel::selectProfile,
+                    onCreateProfile = viewModel::createProfile,
+                    onUpdateProfile = viewModel::updateProfile,
+                    onDuplicateProfile = viewModel::duplicateProfile,
+                    onDeleteProfile = viewModel::deleteProfile,
+                    onSetProfileMappingEnabled = viewModel::setProfileMappingEnabled,
+                    onSetProfileTriggerMapping = viewModel::setProfileTriggerMapping,
+                    onResetProfileMappings = viewModel::resetProfileMappings,
+                    onResetProfileCapabilities = viewModel::resetProfileCapabilities,
+                )
+            }
             UecTheme(preference = state.themePreference) {
                 UecApp(
                     state = state,
+                    profileCallbacks = profileCallbacks,
                     onRequestPermissions = ::requestRequiredPermissions,
                     onSetUecActive = viewModel::setUecActive,
                     onSelectThemePreference = viewModel::setThemePreference,

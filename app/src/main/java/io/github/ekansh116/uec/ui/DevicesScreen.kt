@@ -23,16 +23,26 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.ekansh116.uec.input.AudioRouteInfo
 import io.github.ekansh116.uec.input.BondedBluetoothDeviceInfo
+import io.github.ekansh116.uec.profile.DeviceCapabilities
+import io.github.ekansh116.uec.profile.DeviceIdentity
+import io.github.ekansh116.uec.profile.DeviceProfile
+import io.github.ekansh116.uec.profile.DeviceProfileMatcher
+import io.github.ekansh116.uec.profile.ProfileSelectionReason
 
 @Composable
 fun DevicesScreen(
     state: DevicesUiState,
+    profileCallbacks: ProfileCallbacks,
     onRequestPermissions: () -> Unit,
     onInspectGatt: (BondedBluetoothDeviceInfo) -> Unit,
     onDisconnectGatt: () -> Unit,
@@ -44,6 +54,17 @@ fun DevicesScreen(
     val routes = state.bluetooth.activeAudioRoutes
     val bonded = state.bluetooth.bondedDevices
     val activeRouteNames = routes.map { it.productName.lowercase() }.toSet()
+    val activeRouteKeys = routes.mapNotNull { it.identity.stableKey }.toSet()
+
+    var inspectingProfileId by remember { mutableStateOf<String?>(null) }
+    var showCreateEditor by remember { mutableStateOf(false) }
+    var prefilledCreateIdentity by remember { mutableStateOf<DeviceIdentity?>(null) }
+    var editingProfile by remember { mutableStateOf<DeviceProfile?>(null) }
+    var deleteConfirmProfile by remember { mutableStateOf<DeviceProfile?>(null) }
+
+    val inspectingProfile = inspectingProfileId?.let { id ->
+        state.profiles.firstOrNull { it.id == id }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -53,7 +74,136 @@ fun DevicesScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(UecSpacing.md),
     ) {
-        // 1. Active Connected Audio Devices
+        // 0. Unknown-Device Fallback Alert (when connected device has no dedicated profile)
+        state.unmatchedConnectedDevice?.let { unknownDevice ->
+            item {
+                val label = unknownDevice.labelOrFallback()
+                val fallbackActive = state.selectionReason == ProfileSelectionReason.UNKNOWN_DEVICE_FALLBACK
+                AttentionBanner(
+                    title = if (fallbackActive) {
+                        "Unknown device • Using fallback profile"
+                    } else {
+                        "Connected device has no dedicated profile"
+                    },
+                    description = "$label (${unknownDevice.identifierSource.label}) is not bound to any saved profile. " +
+                        "Active mappings currently use '${state.activeProfile.displayName}'.",
+                    tone = UecStatusTone.ATTENTION,
+                    actionLabel = "Create Profile",
+                    onAction = {
+                        prefilledCreateIdentity = unknownDevice
+                        showCreateEditor = true
+                    },
+                )
+            }
+        }
+
+        // 1. Device Profiles Management
+        item {
+            EditorialSectionHeader(
+                title = "Device Profiles (${state.profiles.size})",
+                trailing = {
+                    TextButton(
+                        onClick = {
+                            prefilledCreateIdentity = state.unmatchedConnectedDevice
+                            showCreateEditor = true
+                        },
+                    ) {
+                        Text(
+                            text = "+ New Profile",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
+                },
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(UecSpacing.xs)) {
+                state.profiles.forEach { profile ->
+                    val caps = state.capabilitiesByProfileId[profile.id] ?: DeviceCapabilities.empty()
+                    val isActive = profile.id == state.activeProfile.id
+                    ProfileListCard(
+                        profile = profile,
+                        capabilities = caps,
+                        isActive = isActive,
+                        onInspectDetails = { inspectingProfileId = profile.id },
+                        onActivate = { profileCallbacks.onSelectProfile(profile.id) },
+                    )
+                }
+            }
+        }
+
+        // 1b. Active Profile Summary Card
+        item {
+            val activeCaps = state.capabilitiesByProfileId[state.activeProfile.id] ?: DeviceCapabilities.empty()
+            val statuses = remember(state.activeProfile.mappingConfig, activeCaps) {
+                activeCaps.resolveStatuses(state.activeProfile.mappingConfig)
+            }
+            EditorialSectionHeader(
+                title = "Active Profile Snapshot",
+                trailing = {
+                    TextButton(onClick = { inspectingProfileId = state.activeProfile.id }) {
+                        Text(
+                            text = "Configure",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.inkSecondary,
+                        )
+                    }
+                },
+            )
+            EditorialContainer(subtleBackground = true) {
+                SpecKeyValueRow(
+                    label = "Active Profile",
+                    value = state.activeProfile.displayName,
+                )
+                HairlineDivider()
+                SpecKeyValueRow(
+                    label = "Selection Mode",
+                    value = state.selectionReason.label,
+                    tone = when (state.selectionReason) {
+                        ProfileSelectionReason.AUTO_MATCHED_DEVICE -> UecStatusTone.OPERATIONAL
+                        ProfileSelectionReason.UNKNOWN_DEVICE_FALLBACK -> UecStatusTone.ATTENTION
+                        else -> UecStatusTone.NEUTRAL
+                    },
+                )
+                HairlineDivider()
+                SpecKeyValueRow(
+                    label = "Device Identity",
+                    value = state.activeProfile.deviceIdentity?.displaySummary() ?: "Fallback / Unbound",
+                    isMonospace = state.activeProfile.deviceIdentity?.hasStableKey == true,
+                )
+                statuses.forEach { status ->
+                    HairlineDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = UecSpacing.md, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = triggerEditorialName(status.trigger),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.inkSecondary,
+                            )
+                            CapabilityStatusTag(status = status)
+                        }
+                        Text(
+                            text = status.mappedAction.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkPrimary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Active Connected Audio Devices
         item {
             EditorialSectionHeader(
                 title = "Connected Audio",
@@ -75,19 +225,33 @@ fun DevicesScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(UecSpacing.sm)) {
                     routes.forEach { route ->
-                        val matchedBonded = bonded.firstOrNull {
-                            it.name.equals(route.productName, ignoreCase = true)
+                        val matchedBonded = bonded.firstOrNull { candidate ->
+                            (route.identity.hasStableKey &&
+                                candidate.identity.stableKey == route.identity.stableKey) ||
+                                candidate.name.equals(route.productName, ignoreCase = true)
                         }
+                        val matchedProfile = DeviceProfileMatcher.findBestMatch(
+                            profiles = state.profiles,
+                            connectedDevice = route.identity,
+                        ).profile
                         ActiveRouteDetailCard(
                             route = route,
                             matchedBonded = matchedBonded,
+                            matchedProfile = matchedProfile,
+                            fallbackProfileName = state.activeProfile.displayName,
+                            onCreateProfile = if (matchedProfile == null) {
+                                {
+                                    prefilledCreateIdentity = route.identity
+                                    showCreateEditor = true
+                                }
+                            } else null,
                         )
                     }
                 }
             }
         }
 
-        // 2. Paired / Bonded Bluetooth Devices
+        // 3. Paired / Bonded Bluetooth Devices
         item {
             EditorialSectionHeader(
                 title = "Paired Devices",
@@ -118,12 +282,23 @@ fun DevicesScreen(
             } else {
                 EditorialContainer {
                     bonded.forEachIndexed { index, device ->
-                        val isAudioActive = device.name.lowercase() in activeRouteNames
+                        val isAudioActive = (device.identity.stableKey != null &&
+                            device.identity.stableKey in activeRouteKeys) ||
+                            device.name.lowercase() in activeRouteNames
                         val isGattTarget = state.gatt.targetDeviceAddress == device.address
+                        val matchedProfile = DeviceProfileMatcher.findBestMatch(
+                            profiles = state.profiles,
+                            connectedDevice = device.identity,
+                        ).profile
                         BondedDeviceRow(
                             device = device,
                             isAudioActive = isAudioActive,
                             isGattTarget = isGattTarget,
+                            matchedProfile = matchedProfile,
+                            onCreateProfile = {
+                                prefilledCreateIdentity = device.identity
+                                showCreateEditor = true
+                            },
                             onInspectGatt = { onInspectGatt(device) },
                         )
                         if (index < bonded.lastIndex) {
@@ -286,12 +461,72 @@ fun DevicesScreen(
             Spacer(modifier = Modifier.height(UecSpacing.md))
         }
     }
+
+    inspectingProfile?.let { profile ->
+        val caps = state.capabilitiesByProfileId[profile.id] ?: DeviceCapabilities.empty()
+        val isActive = profile.id == state.activeProfile.id
+        ProfileDetailsBottomSheet(
+            profile = profile,
+            capabilities = caps,
+            isActive = isActive,
+            selectionReason = if (isActive) state.selectionReason else null,
+            onSelectActive = { profileCallbacks.onSelectProfile(profile.id) },
+            onEditMetadata = { editingProfile = profile },
+            onDuplicate = {
+                profileCallbacks.onDuplicateProfile(profile.id, null, false, false)
+            },
+            onRequestDelete = { deleteConfirmProfile = profile },
+            onSetMappingEnabled = { enabled ->
+                profileCallbacks.onSetProfileMappingEnabled(profile.id, enabled)
+            },
+            onSetTriggerMapping = { trigger, action ->
+                profileCallbacks.onSetProfileTriggerMapping(profile.id, trigger, action)
+            },
+            onResetMappings = { profileCallbacks.onResetProfileMappings(profile.id) },
+            onResetCapabilities = { profileCallbacks.onResetProfileCapabilities(profile.id) },
+            onDismiss = { inspectingProfileId = null },
+        )
+    }
+
+    if (showCreateEditor || editingProfile != null) {
+        ProfileEditorBottomSheet(
+            editingProfile = editingProfile,
+            prefilledIdentity = if (editingProfile == null) prefilledCreateIdentity else null,
+            availableProfilesForTemplate = state.profiles,
+            connectedIdentities = state.bluetooth.connectedIdentities,
+            bondedIdentities = bonded.map { it.identity },
+            onCreateProfile = profileCallbacks.onCreateProfile,
+            onUpdateProfile = profileCallbacks.onUpdateProfile,
+            onDismiss = {
+                showCreateEditor = false
+                prefilledCreateIdentity = null
+                editingProfile = null
+            },
+        )
+    }
+
+    deleteConfirmProfile?.let { target ->
+        DeleteProfileConfirmationDialog(
+            profile = target,
+            onConfirmDelete = {
+                profileCallbacks.onDeleteProfile(target.id)
+                if (inspectingProfileId == target.id) {
+                    inspectingProfileId = null
+                }
+                deleteConfirmProfile = null
+            },
+            onDismiss = { deleteConfirmProfile = null },
+        )
+    }
 }
 
 @Composable
 private fun ActiveRouteDetailCard(
     route: AudioRouteInfo,
     matchedBonded: BondedBluetoothDeviceInfo?,
+    matchedProfile: DeviceProfile?,
+    fallbackProfileName: String,
+    onCreateProfile: (() -> Unit)?,
 ) {
     val palette = UecPalette.current
     EditorialContainer {
@@ -327,6 +562,19 @@ private fun ActiveRouteDetailCard(
         )
         HairlineDivider()
         SpecKeyValueRow(
+            label = "Device Identity",
+            value = route.identity.shortFingerprint()?.let { "${route.identity.identifierSource.label} (#$it)" }
+                ?: route.identity.identifierSource.label,
+            isMonospace = route.identity.hasStableKey,
+        )
+        HairlineDivider()
+        SpecKeyValueRow(
+            label = "Assigned Profile",
+            value = matchedProfile?.displayName ?: "Fallback ($fallbackProfileName)",
+            tone = if (matchedProfile != null) UecStatusTone.OPERATIONAL else UecStatusTone.ATTENTION,
+        )
+        HairlineDivider()
+        SpecKeyValueRow(
             label = "Supported Input Channel",
             value = factualInputSupportForRoute(route.typeLabel),
         )
@@ -344,6 +592,19 @@ private fun ActiveRouteDetailCard(
                 isMonospace = true,
             )
         }
+        if (onCreateProfile != null) {
+            HairlineDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = UecSpacing.md, vertical = UecSpacing.xs),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                OutlinedButton(onClick = onCreateProfile) {
+                    Text("Create Profile for Device", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
     }
 }
 
@@ -352,6 +613,8 @@ private fun BondedDeviceRow(
     device: BondedBluetoothDeviceInfo,
     isAudioActive: Boolean,
     isGattTarget: Boolean,
+    matchedProfile: DeviceProfile?,
+    onCreateProfile: () -> Unit,
     onInspectGatt: () -> Unit,
 ) {
     val palette = UecPalette.current
@@ -384,7 +647,8 @@ private fun BondedDeviceRow(
                 }
             }
             Text(
-                text = "${device.deviceTypeLabel} • ${device.bondStateLabel}",
+                text = "${device.deviceTypeLabel} • ${device.bondStateLabel}" +
+                    (matchedProfile?.let { " • Profile: ${it.displayName}" } ?: " • No profile"),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.inkSecondary,
             )
@@ -395,11 +659,25 @@ private fun BondedDeviceRow(
             )
         }
 
-        OutlinedButton(onClick = onInspectGatt) {
-            Text(
-                text = if (isGattTarget) "Re-scan GATT" else "Inspect GATT",
-                style = MaterialTheme.typography.labelMedium,
-            )
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OutlinedButton(onClick = onInspectGatt) {
+                Text(
+                    text = if (isGattTarget) "Re-scan GATT" else "Inspect GATT",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            if (matchedProfile == null) {
+                TextButton(onClick = onCreateProfile) {
+                    Text(
+                        text = "+ Profile",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.accent,
+                    )
+                }
+            }
         }
     }
 }

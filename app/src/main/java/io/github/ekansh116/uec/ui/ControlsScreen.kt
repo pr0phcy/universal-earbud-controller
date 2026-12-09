@@ -32,14 +32,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.ekansh116.uec.input.AudioCompatibilityMode
 import io.github.ekansh116.uec.mapping.MappedActionType
 import io.github.ekansh116.uec.mapping.NormalizedTrigger
+import io.github.ekansh116.uec.profile.DeviceIdentityResolver
+import io.github.ekansh116.uec.profile.ProfileSelectionReason
 
 @Composable
 fun ControlsScreen(
     state: ControlsUiState,
+    profileCallbacks: ProfileCallbacks,
     onSetUecActive: (Boolean) -> Unit,
     onSetMappingEnabled: (Boolean) -> Unit,
     onSetTriggerMapping: (NormalizedTrigger, MappedActionType) -> Unit,
@@ -56,9 +61,18 @@ fun ControlsScreen(
     val a11y = state.accessibility
     val config = state.mappingConfig
     val routes = state.bluetooth.activeAudioRoutes
-    val primaryAudioRoute = routes.firstOrNull()
+    val primaryAudioRoute = remember(routes) {
+        routes.maxByOrNull {
+            DeviceIdentityResolver.transportFromAudioTypeLabel(it.typeLabel).routePriority
+        }
+    }
+    val capabilityStatuses = remember(config, state.activeCapabilities) {
+        state.activeCapabilities.resolveStatuses(config).associateBy { it.trigger }
+    }
 
     var editingTrigger by remember { mutableStateOf<NormalizedTrigger?>(null) }
+    var showProfileSwitcher by remember { mutableStateOf(false) }
+    var creatingProfileForUnknown by remember { mutableStateOf(false) }
 
     val uecSwitchChecked = probe.serviceRunning && config.isEnabled
     val controllerStatus = remember(probe, a11y, config, primaryAudioRoute) {
@@ -167,10 +181,12 @@ fun ControlsScreen(
                         text = "Earbuds",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.inkSecondary,
+                        modifier = Modifier.padding(end = UecSpacing.sm),
                     )
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     ) {
                         UecStatusDot(
                             tone = if (primaryAudioRoute != null) UecStatusTone.OPERATIONAL else UecStatusTone.NEUTRAL,
@@ -181,6 +197,49 @@ fun ControlsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkPrimary,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                HairlineDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showProfileSwitcher = true }
+                        .padding(horizontal = UecSpacing.md, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Active Profile",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkSecondary,
+                        modifier = Modifier.padding(end = UecSpacing.sm),
+                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        UecStatusDot(
+                            tone = when (state.selectionReason) {
+                                ProfileSelectionReason.AUTO_MATCHED_DEVICE -> UecStatusTone.OPERATIONAL
+                                ProfileSelectionReason.UNKNOWN_DEVICE_FALLBACK -> UecStatusTone.ATTENTION
+                                else -> UecStatusTone.NEUTRAL
+                            },
+                        )
+                        Text(
+                            text = "${state.activeProfile.displayName} • ${state.selectionReason.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkPrimary,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -219,9 +278,26 @@ fun ControlsScreen(
         }
 
         // 2. Contextual Attention Banners (only when action needed — no empty LazyColumn gaps)
-        if (!a11y.isServiceConnected || !state.bluetooth.hasBluetoothConnectPermission || !state.hasNotificationsPermission) {
+        val showUnknownFallbackBanner = state.unmatchedConnectedDevice != null &&
+            state.selectionReason == ProfileSelectionReason.UNKNOWN_DEVICE_FALLBACK
+        if (!a11y.isServiceConnected || !state.bluetooth.hasBluetoothConnectPermission || !state.hasNotificationsPermission || showUnknownFallbackBanner) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(UecSpacing.sm)) {
+                    AnimatedVisibility(
+                        visible = showUnknownFallbackBanner,
+                        enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(160)) + fadeOut(tween(140)),
+                    ) {
+                        val unknownName = state.unmatchedConnectedDevice?.labelOrFallback() ?: "Connected earbuds"
+                        AttentionBanner(
+                            title = "Unknown device using fallback",
+                            description = "$unknownName has no dedicated profile yet. Active mappings use '${state.activeProfile.displayName}'.",
+                            tone = UecStatusTone.ATTENTION,
+                            actionLabel = "Create Profile",
+                            onAction = { creatingProfileForUnknown = true },
+                        )
+                    }
+
                     AnimatedVisibility(
                         visible = !a11y.isServiceConnected,
                         enter = expandVertically(tween(200)) + fadeIn(tween(200)),
@@ -261,7 +337,7 @@ fun ControlsScreen(
         // 3. Input-to-Action Mapping Table
         item {
             EditorialSectionHeader(
-                title = "Input Mappings",
+                title = "Input Mappings • ${state.activeProfile.displayName}",
                 trailing = {
                     TextButton(onClick = onResetDefaultMappings) {
                         Text(
@@ -298,6 +374,7 @@ fun ControlsScreen(
                         trigger = trigger,
                         selectedAction = config.actionFor(trigger),
                         mappingEnabled = config.isEnabled,
+                        capabilityStatus = capabilityStatuses[trigger],
                         onClick = { editingTrigger = trigger },
                     )
                     if (index < NormalizedTrigger.entries.lastIndex) {
@@ -394,6 +471,30 @@ fun ControlsScreen(
             currentAction = config.actionFor(trigger),
             onSelectAction = { action -> onSetTriggerMapping(trigger, action) },
             onDismiss = { editingTrigger = null },
+        )
+    }
+
+    if (showProfileSwitcher) {
+        ActiveProfileSwitcherSheet(
+            profiles = state.availableProfiles,
+            activeProfile = state.activeProfile,
+            selectionReason = state.selectionReason,
+            onSelectProfile = profileCallbacks.onSelectProfile,
+            onManageProfiles = onOpenDevicesTab,
+            onDismiss = { showProfileSwitcher = false },
+        )
+    }
+
+    if (creatingProfileForUnknown) {
+        ProfileEditorBottomSheet(
+            editingProfile = null,
+            prefilledIdentity = state.unmatchedConnectedDevice,
+            availableProfilesForTemplate = state.availableProfiles,
+            connectedIdentities = state.bluetooth.connectedIdentities,
+            bondedIdentities = state.bluetooth.bondedDevices.map { it.identity },
+            onCreateProfile = profileCallbacks.onCreateProfile,
+            onUpdateProfile = profileCallbacks.onUpdateProfile,
+            onDismiss = { creatingProfileForUnknown = false },
         )
     }
 }
